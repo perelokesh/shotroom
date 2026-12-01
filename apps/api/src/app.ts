@@ -1,0 +1,54 @@
+import cors from '@fastify/cors';
+import type { Env } from '@shotroom/config';
+import type { Liveness, Readiness } from '@shotroom/shared';
+import Fastify, { type FastifyInstance } from 'fastify';
+
+export interface AppDeps {
+  env: Pick<Env, 'NODE_ENV' | 'WEB_ORIGIN'>;
+  /** Each check resolves when healthy and throws when not. */
+  checkDatabase: () => Promise<void>;
+  checkStorage: () => Promise<void>;
+}
+
+const CHECK_TIMEOUT_MS = 2000;
+
+async function runCheck(check: () => Promise<void>): Promise<{ ok: boolean; error?: string }> {
+  try {
+    await Promise.race([
+      check(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('timed out')), CHECK_TIMEOUT_MS).unref(),
+      ),
+    ]);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : 'unknown error' };
+  }
+}
+
+export function buildApp(deps: AppDeps): FastifyInstance {
+  const app = Fastify({
+    logger:
+      deps.env.NODE_ENV === 'test'
+        ? false
+        : { level: deps.env.NODE_ENV === 'production' ? 'info' : 'debug' },
+  });
+
+  void app.register(cors, { origin: deps.env.WEB_ORIGIN });
+
+  // Liveness: the process is up. Used by Docker and hosting health checks.
+  app.get('/health', async (): Promise<Liveness> => ({ status: 'ok' }));
+
+  // Readiness: the process can reach what it needs.
+  app.get('/health/ready', async (_request, reply): Promise<Readiness> => {
+    const [database, storage] = await Promise.all([
+      runCheck(deps.checkDatabase),
+      runCheck(deps.checkStorage),
+    ]);
+    const healthy = database.ok && storage.ok;
+    if (!healthy) void reply.code(503);
+    return { status: healthy ? 'ok' : 'degraded', checks: { database, storage } };
+  });
+
+  return app;
+}

@@ -1,0 +1,14 @@
+{
+  "identities": [
+    {
+      "name": "shotroom-dev",
+      "credentials": [
+        {
+          "accessKey": "shotroom-dev",
+          "secretKey": "shotroom-dev-secret"
+        }
+      ],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}
