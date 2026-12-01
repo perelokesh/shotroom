@@ -1,0 +1,16 @@
+{
+  "name": "@shotroom/landing",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5174",
+    "build": "vite build",
+    "preview": "vite preview --port 5174",
+    "typecheck": "echo 'static site: nothing to type-check'",
+    "test": "echo 'no tests yet'"
+  },
+  "devDependencies": {
+    "vite": "^8.4.0"
+  }
+}

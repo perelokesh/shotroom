@@ -1,0 +1,19 @@
+// Stage 1 starter schema: just enough to prove the whole chain works.
+// The full 17-model schema from the design document replaces this in Stage 2.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Company {
+  id        String   @id @default(uuid(7))
+  name      String
+  slug      String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}

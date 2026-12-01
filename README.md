@@ -1,2 +1,62 @@
-# shotroom
-An application for photographers to share the photos instantly 
+# Shotroom
+
+Photo sharing and CRM for photographers. Studios upload RAW, JPEG and HEIC photos, tag them, and share them with clients through one private link. Originals are always kept exactly as uploaded.
+
+## What is in the repository
+
+| Folder             | What it is                                                                |
+| ------------------ | ------------------------------------------------------------------------- |
+| `apps/api`         | Fastify API (TypeScript). Signs uploads, serves the admin and client apps |
+| `apps/worker`      | Background jobs with pg-boss: previews, JPEG and web copies, ZIP files    |
+| `apps/web`         | React + Vite app: the studio's admin screens and the client gallery       |
+| `apps/landing`     | The public marketing page (static)                                        |
+| `packages/db`      | Prisma 7 schema, migrations and the database client                       |
+| `packages/shared`  | Zod schemas and types used by both the API and the web app                |
+| `packages/storage` | S3-compatible storage client and storage key rules                        |
+| `packages/config`  | Reads and checks environment variables once, for every app                |
+| `infra/`           | Config for local Docker services                                          |
+| `docs/adr/`        | Architecture decision records: why we chose what we chose                 |
+
+## First-time setup (macOS)
+
+You need Node 24 (or 22.12 or newer), pnpm 10 and Docker Desktop (or OrbStack).
+
+```bash
+corepack enable
+pnpm install
+cp .env.example .env
+pnpm services:up        # PostgreSQL and S3-compatible storage in Docker
+pnpm db:migrate         # first time: name it "init"
+pnpm dev                # api :3000, web :5173, landing :5174, worker
+```
+
+Open http://localhost:5173. It shows whether the database and storage are reachable.
+
+## Everyday commands
+
+| Command                     | What it does                                    |
+| --------------------------- | ----------------------------------------------- |
+| `pnpm dev`                  | Runs every app with live reload                 |
+| `pnpm check`                | Lint, format check, type check, tests and build |
+| `pnpm lint` / `lint:fix`    | ESLint                                          |
+| `pnpm format`               | Prettier                                        |
+| `pnpm typecheck`            | TypeScript, every package                       |
+| `pnpm test`                 | Vitest, every package                           |
+| `pnpm services:up` / `down` | Start or stop Docker services                   |
+| `pnpm services:reset`       | Stop and delete local database and storage data |
+| `pnpm db:migrate`           | Create and apply a database migration           |
+| `pnpm db:studio`            | Browse the database in the browser              |
+
+## Local services
+
+| Service       | Address                 | Notes                                               |
+| ------------- | ----------------------- | --------------------------------------------------- |
+| PostgreSQL 17 | `localhost:5433`        | Port 5433 so it does not clash with a local install |
+| S3 storage    | `http://localhost:8333` | SeaweedFS; creates the bucket named in `S3_BUCKET`  |
+
+## Rules of the repository
+
+- Never commit `.env`. Only `.env.example` is committed.
+- Originals are never re-encoded or resized. Copies are separate files.
+- Every company-owned table carries `companyId`, and every query filters on it.
+- A commit runs lint-staged. A push runs the type check and the tests.

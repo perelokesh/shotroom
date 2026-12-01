@@ -1,0 +1,44 @@
+:root {
+  --ink: #14171a;
+  --paper: #f2f3f0;
+  --accent: #c9301f;
+  --good: #067647;
+  font-family: system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.page {
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: 3rem 1.25rem;
+}
+
+h1 {
+  margin: 0 0 0.5rem;
+  font-size: 2.5rem;
+  letter-spacing: -0.03em;
+}
+
+.lede {
+  margin: 0 0 1.5rem;
+  color: #3a4046;
+}
+
+.checks {
+  padding: 0;
+  list-style: none;
+  line-height: 2;
+}
+
+.good {
+  color: var(--good);
+}
+
+.bad {
+  color: var(--accent);
+}

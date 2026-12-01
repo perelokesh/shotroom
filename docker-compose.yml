@@ -1,0 +1,35 @@
+# Local services only. Your apps run on your machine with `pnpm dev`.
+name: shotroom
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-shotroom}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-shotroom}
+      POSTGRES_DB: ${POSTGRES_DB:-shotroom}
+    ports:
+      - '5433:5432'
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-shotroom} -d ${POSTGRES_DB:-shotroom}']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # S3-compatible storage. "mini" runs everything in one container and creates the bucket.
+  storage:
+    image: chrislusf/seaweedfs:latest
+    restart: unless-stopped
+    command: mini -dir=/data -s3.config=/etc/seaweedfs/s3.json -bucket=${S3_BUCKET:-shotroom-dev}
+    ports:
+      - '8333:8333'
+    volumes:
+      - storage-data:/data
+      - ./infra/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+
+volumes:
+  postgres-data:
+  storage-data:
