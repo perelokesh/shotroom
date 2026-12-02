@@ -1,5 +1,7 @@
 # Shotroom
 
+[![CI](https://github.com/perelokesh/shotroom/actions/workflows/ci.yml/badge.svg)](https://github.com/perelokesh/shotroom/actions/workflows/ci.yml)
+
 Photo sharing and CRM for photographers. Studios upload RAW, JPEG and HEIC photos, tag them, and share them with clients through one private link. Originals are always kept exactly as uploaded.
 
 ## What is in the repository
@@ -54,9 +56,13 @@ Open http://localhost:5173. It shows whether the database and storage are reacha
 | PostgreSQL 17 | `localhost:5433`        | Port 5433 so it does not clash with a local install |
 | S3 storage    | `http://localhost:8333` | SeaweedFS; creates the bucket named in `S3_BUCKET`  |
 
+## Checks on GitHub
+
+Every pull request runs lint, format, type check, tests, build and a secret scan on GitHub Actions. The check named `ci-ok` is the one that matters. How it works, how to read a failure and how secrets are handled: [docs/ci.md](docs/ci.md).
+
 ## Rules of the repository
 
 - Never commit `.env`. Only `.env.example` is committed.
 - Originals are never re-encoded or resized. Copies are separate files.
 - Every company-owned table carries `companyId`, and every query filters on it.
-- A commit runs lint-staged. A push runs the type check and the tests.
+- A commit runs lint-staged (and a secret scan if gitleaks is installed). A push runs the type check and the tests.

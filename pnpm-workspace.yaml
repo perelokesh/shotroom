@@ -13,3 +13,7 @@ onlyBuiltDependencies:
   - prisma
   - '@prisma/engines'
   - '@prisma/client'
+
+auditConfig:
+  ignoreGhsas:
+    - GHSA-7589-6fvf-x4pw

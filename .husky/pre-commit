@@ -1,1 +1,6 @@
 pnpm lint-staged
+
+# Scan the staged changes for secrets. Skipped silently when gitleaks is not installed (brew install gitleaks).
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --staged --redact --no-banner
+fi

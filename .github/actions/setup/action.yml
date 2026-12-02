@@ -1,0 +1,21 @@
+name: Set up Shotroom
+description: Install Node (from .nvmrc), pnpm (from package.json) and the locked dependencies
+
+runs:
+  using: composite
+  steps:
+    - name: Install Node
+      uses: actions/setup-node@v6
+      with:
+        node-version-file: .nvmrc
+        # pnpm is not installed yet at this point, so pnpm's own action does the caching below.
+        package-manager-cache: false
+
+    - name: Install pnpm
+      uses: pnpm/action-setup@v6
+      with:
+        cache: true
+
+    - name: Install dependencies
+      shell: bash
+      run: pnpm install --frozen-lockfile
