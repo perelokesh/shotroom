@@ -1,0 +1,58 @@
+version: 2
+
+updates:
+  # JavaScript dependencies (pnpm). One grouped pull request per week keeps the noise low.
+  - package-ecosystem: npm
+    directories:
+      - /
+      - /apps/*
+      - /packages/*
+    schedule:
+      interval: weekly
+      day: monday
+      time: '09:00'
+      timezone: Asia/Kolkata
+    open-pull-requests-limit: 5
+    groups:
+      # Prisma packages must move together, so they get their own group. Major versions are updated by hand (ADR 0002).
+      prisma:
+        patterns:
+          - prisma
+          - '@prisma/*'
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+    ignore:
+      - dependency-name: prisma
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@prisma/*'
+        update-types: ['version-update:semver-major']
+
+  # The actions used by the workflows, including the local setup action.
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: weekly
+      day: monday
+      time: '09:00'
+      timezone: Asia/Kolkata
+    groups:
+      actions:
+        patterns:
+          - '*'
+
+  # Docker images in docker-compose.yml.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '09:00'
+      timezone: Asia/Kolkata
+    ignore:
+      # A PostgreSQL major upgrade is a planned migration, never an automatic one.
+      - dependency-name: postgres
+        update-types: ['version-update:semver-major']
