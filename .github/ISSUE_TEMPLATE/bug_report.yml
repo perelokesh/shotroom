@@ -1,0 +1,44 @@
+name: Bug report
+description: Something does not work the way it should
+title: 'bug: '
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      value: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where does it happen?
+      options:
+        - Upload
+        - Admin screens
+        - Client gallery
+        - Share link
+        - Downloads
+        - Worker (previews and copies)
+        - API
+        - Landing page
+        - Setup, tooling or CI
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: Browser or device, file type and size, error text. Do not paste secrets or real client photos.

@@ -4,12 +4,13 @@ Every pull request is checked automatically on GitHub. You do not log in to anyt
 
 ## What runs
 
-| Workflow          | When                             | What it does                                                           | Required to merge? |
-| ----------------- | -------------------------------- | ---------------------------------------------------------------------- | ------------------ |
-| `ci.yml`          | Every pull request, push to main | Lint and format, type check, tests, build. The last job is `ci-ok`.    | Yes: `ci-ok`       |
-| `secret-scan.yml` | Every pull request, push to main | Scans the whole git history for passwords and keys (gitleaks).         | Yes, once stable   |
-| `audit.yml`       | Mondays, and on demand           | Checks locked production dependencies against known vulnerabilities.   | No                 |
-| Dependabot        | Mondays                          | Opens one grouped pull request for dependency updates, one for actions | No                 |
+| Workflow          | When                             | What it does                                                           | Required to merge?    |
+| ----------------- | -------------------------------- | ---------------------------------------------------------------------- | --------------------- |
+| `ci.yml`          | Every pull request, push to main | Lint and format, type check, tests, build. The last job is `ci-ok`.    | Yes: `ci-ok`          |
+| `secret-scan.yml` | Every pull request, push to main | Scans the whole git history for passwords and keys (gitleaks).         | Yes, once stable      |
+| `pr-title.yml`    | Every pull request               | Checks the title looks like `type(scope): summary`.                    | Yes: `Check PR title` |
+| `audit.yml`       | Mondays, and on demand           | Checks locked production dependencies against known vulnerabilities.   | No                    |
+| Dependabot        | Mondays                          | Opens one grouped pull request for dependency updates, one for actions | No                    |
 
 `.github/actions/setup/action.yml` is the shared setup (Node from `.nvmrc`, pnpm from `package.json`, cached install). Every CI job uses it.
 
@@ -50,7 +51,7 @@ A rule that blocks merging until `ci-ok` is green needs GitHub Pro for a private
 
 1. **Settings → Rules → Rulesets → New branch ruleset**, name it `main`, enforcement **Active**, target the default branch.
 2. Turn on **Restrict deletions**, **Block force pushes** and **Require a pull request before merging** (0 approvals while you are alone).
-3. Turn on **Require status checks to pass**, and add `ci-ok` and the secret scan job (`Scan for secrets`). They only appear in the list after they have run once.
+3. Turn on **Require status checks to pass**, and add `ci-ok`, `Scan for secrets` and `Check PR title`. They only appear in the list after they have run once.
 
 Without Pro, CI still runs and shows red or green, but nothing stops a merge. Treat red as a stop sign.
 
