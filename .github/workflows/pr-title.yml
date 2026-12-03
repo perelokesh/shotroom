@@ -1,0 +1,29 @@
+name: PR title
+
+# Pull requests are squash-merged, so the PR title becomes the commit message on main.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check PR title
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    env:
+      # Passed as an environment variable, never pasted into the script, because anyone can write a title.
+      PR_TITLE: ${{ github.event.pull_request.title }}
+    steps:
+      - name: Title follows type(scope) summary
+        run: |
+          pattern='^(feat|fix|docs|chore|refactor|test|ci|perf|build|revert)(\([a-z0-9-]+\))?!?: [^ ].{2,}$'
+          if [[ "$PR_TITLE" =~ $pattern ]]; then
+            echo "OK: $PR_TITLE"
+          else
+            echo "::error title=PR title::Use type(scope): summary, for example feat(api): add share link expiry"
+            echo "Got: $PR_TITLE"
+            exit 1
+          fi

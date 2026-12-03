@@ -1,0 +1,41 @@
+name: Task or feature
+description: Something to build or change
+title: 'feat: '
+labels: [feature]
+body:
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What should be possible when this is done?
+      description: Write it as something a studio or a client can do, not as code.
+    validations:
+      required: true
+  - type: textarea
+    id: done-when
+    attributes:
+      label: Done when
+      description: A short list you can check off.
+      value: |
+        - [ ]
+        - [ ]
+    validations:
+      required: true
+  - type: dropdown
+    id: phase
+    attributes:
+      label: Build phase
+      options:
+        - 0 Setup and upload spike
+        - 1 Upload to grid
+        - 2 Albums and tags
+        - 3 Share link and client gallery
+        - 4 Likes, selection and downloads
+        - 5 Harden and package
+        - Later
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Designs, links, open questions.
