@@ -61,6 +61,16 @@ model Image {
   /// Soft delete. Every query for images must filter on deletedAt: null.
   deletedAt        DateTime?
 
+  /// Filled by the worker. Width and height are as the photo is meant to be seen (turned upright).
+  width           Int?
+  height          Int?
+  /// The camera's clock as written in the file. Stored as if it were UTC: there is no time zone to trust.
+  takenAt         DateTime?
+  /// Set when the worker is finished with the photo, even if it could not make the copies.
+  processedAt     DateTime?
+  /// A sentence a person can read, when the copies could not be made. The original is still safe.
+  processingError String?
+
   versions ImageVersion[]
 
   @@index([companyId, createdAt])
@@ -78,8 +88,11 @@ model ImageVersion {
   contentType String
   /// Size in bytes. A BigInt because storage totals reach hundreds of GB; convert before sending JSON.
   bytes       BigInt
-  /// Filled by the worker after upload (a later stage).
+  /// Filled by the worker after upload, on the ORIGINAL row.
   sha256      String?
+  /// Pixels. Filled for the preview and thumbnail rows.
+  width       Int?
+  height      Int?
   /// The storage provider's multipart upload id while the file is being sent; null once finished.
   uploadId    String?
   createdAt   DateTime         @default(now())

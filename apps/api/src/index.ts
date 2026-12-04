@@ -1,10 +1,13 @@
 import { loadEnv } from '@shotroom/config';
 import { createPrismaClient } from '@shotroom/db';
+import { PROCESS_IMAGE_QUEUE, PROCESS_IMAGE_QUEUE_OPTIONS } from '@shotroom/shared';
 import { assertBucketReachable, createStorageClient, createUploadStorage } from '@shotroom/storage';
+import { PgBoss } from 'pg-boss';
 import { createPrismaStudioRepo } from './accounts';
 import { buildApp } from './app';
 import { createAuth, toAuthPort } from './auth';
 import { createPrismaImageRepo } from './images';
+import { createJobQueue } from './jobs';
 
 const env = loadEnv();
 const prisma = createPrismaClient(env.DATABASE_URL);
@@ -20,6 +23,16 @@ const signingStorage = createStorageClient({
   ...storageSettings,
   endpoint: env.S3_PUBLIC_ENDPOINT,
 });
+
+// The API only hands jobs to the worker. It does no queue upkeep of its own (the worker does that).
+const boss = new PgBoss({
+  connectionString: env.DATABASE_URL,
+  supervise: false,
+  schedule: false,
+});
+boss.on('error', (error) => console.error('[api] queue error', error));
+await boss.start();
+await boss.createQueue(PROCESS_IMAGE_QUEUE, PROCESS_IMAGE_QUEUE_OPTIONS);
 
 const app = buildApp({
   env,
@@ -40,12 +53,14 @@ const app = buildApp({
       signingClient: signingStorage,
       bucket: env.S3_BUCKET,
     }),
+    jobs: createJobQueue(boss),
   },
 });
 
 async function shutdown(signal: string) {
   app.log.info({ signal }, 'shutting down');
   await app.close();
+  await boss.stop({ graceful: true, timeout: 10_000 });
   await prisma.$disconnect();
   storage.destroy();
   signingStorage.destroy();

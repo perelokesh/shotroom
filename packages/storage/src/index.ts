@@ -1,6 +1,7 @@
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 
 export * from './multipart';
+export * from './objects';
 
 export interface StorageConfig {
   endpoint: string;

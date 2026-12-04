@@ -2,6 +2,7 @@ import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
   CreateMultipartUploadCommand,
+  GetObjectCommand,
   HeadObjectCommand,
   ListPartsCommand,
   PutBucketCorsCommand,
@@ -38,6 +39,8 @@ export interface UploadStorage {
   abort(key: string, uploadId: string): Promise<void>;
   /** Size of the stored file in bytes, or null when it does not exist. */
   size(key: string): Promise<number | null>;
+  /** A temporary address the browser can show or download a stored file from. */
+  signDownload(key: string): Promise<string>;
 }
 
 export interface UploadStorageOptions {
@@ -117,6 +120,12 @@ export function createUploadStorage(options: UploadStorageOptions): UploadStorag
       await client.send(
         new AbortMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId }),
       );
+    },
+
+    signDownload(key) {
+      return getSignedUrl(signingClient, new GetObjectCommand({ Bucket: bucket, Key: key }), {
+        expiresIn,
+      });
     },
 
     async size(key) {

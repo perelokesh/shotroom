@@ -35,7 +35,7 @@ pnpm db:migrate         # first time: name it "init"
 pnpm dev                # api :3000, web :5173, landing :5174, worker
 ```
 
-Open http://localhost:5173. It shows whether the database and storage are reachable, and lets you upload JPEG and RAW photos. Create an account, name your studio, and the uploads belong to it. Run `pnpm services:reset` and you must run `pnpm storage:setup` and `pnpm db:migrate` again.
+Open http://localhost:5173. It shows whether the database and storage are reachable, and lets you upload JPEG and RAW photos. Create an account, name your studio, and the uploads belong to it. Photos get a preview and thumbnail a few seconds after upload; that is the worker's job, and it needs `perl` (already on macOS and most Linux). `pnpm verify:processing` checks it end to end while `pnpm dev` is running. Run `pnpm services:reset` and you must run `pnpm storage:setup` and `pnpm db:migrate` again.
 
 ## Everyday commands
 
@@ -55,6 +55,7 @@ Open http://localhost:5173. It shows whether the database and storage are reacha
 | `pnpm storage:check`        | Prove the storage setup works end to end           |
 | `pnpm verify:upload`        | Upload a test file through the API and compare     |
 | `pnpm verify:auth`          | Check login and that studios cannot see each other |
+| `pnpm verify:processing`    | Upload test photos and check previews and hashes   |
 
 ## Local services
 
