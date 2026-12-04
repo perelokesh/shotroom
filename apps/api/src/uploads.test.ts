@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { UPLOAD_PART_SIZE, type ImageSummary } from '@shotroom/shared';
+import { UPLOAD_PART_SIZE } from '@shotroom/shared';
 import type { PartInfo, UploadStorage } from '@shotroom/storage';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
-import type { ImageRepo, ImageStatus, UploadRecord } from './images';
+import type { ImageRepo, ImageRow, UploadRecord } from './images';
+import type { JobQueue } from './jobs';
 import { fakeAccounts } from './test-doubles';
 
 const env = { NODE_ENV: 'test' as const, WEB_ORIGIN: 'http://localhost:5173' };
@@ -11,7 +12,10 @@ const ok = async () => {};
 
 /** A database kept in memory. */
 function memoryRepo() {
-  const images = new Map<string, UploadRecord & { filename: string; createdAt: Date }>();
+  const images = new Map<
+    string,
+    UploadRecord & { filename: string; createdAt: Date; worker: Partial<ImageRow> }
+  >();
   const repo: ImageRepo = {
     createImage: async ({ companyId, originalFilename, kind }) => {
       const imageId = randomUUID();
@@ -25,6 +29,7 @@ function memoryRepo() {
         bytes: 0,
         filename: originalFilename,
         createdAt: new Date(),
+        worker: {},
       });
       return imageId;
     },
@@ -39,16 +44,25 @@ function memoryRepo() {
     finishUpload: async (imageId, status) => {
       Object.assign(images.get(imageId)!, { status, uploadId: null });
     },
-    list: async (companyId): Promise<ImageSummary[]> =>
+    list: async (companyId): Promise<ImageRow[]> =>
       [...images.values()]
         .filter((image) => image.companyId === companyId)
         .map((image) => ({
           id: image.imageId,
           originalFilename: image.filename,
           kind: image.kind,
-          status: image.status as ImageStatus,
+          status: image.status,
           bytes: image.bytes,
-          createdAt: image.createdAt.toISOString(),
+          createdAt: image.createdAt,
+          width: null,
+          height: null,
+          takenAt: null,
+          sha256: null,
+          processedAt: null,
+          processingError: null,
+          thumbnailKey: null,
+          previewKey: null,
+          ...image.worker,
         })),
   };
   return { repo, images };
@@ -72,9 +86,22 @@ function fakeStorage(overrides: Partial<UploadStorage> = {}) {
       calls.push('abort');
     },
     size: async () => 1000,
+    signDownload: async (key) => `http://storage.test/${key}?download=1`,
     ...overrides,
   };
   return { storage, calls };
+}
+
+/** A queue that remembers which photos were handed to the worker. */
+function fakeJobs(overrides: Partial<JobQueue> = {}) {
+  const queued: string[] = [];
+  const jobs: JobQueue = {
+    processImage: async (imageId) => {
+      queued.push(imageId);
+    },
+    ...overrides,
+  };
+  return { jobs, queued };
 }
 
 let app: ReturnType<typeof buildApp>;
@@ -82,18 +109,19 @@ afterEach(async () => {
   await app.close();
 });
 
-function setup(options: { storage?: Partial<UploadStorage> } = {}) {
+function setup(options: { storage?: Partial<UploadStorage>; jobs?: Partial<JobQueue> } = {}) {
   const { repo, images } = memoryRepo();
   const { storage, calls } = fakeStorage(options.storage);
+  const { jobs, queued } = fakeJobs(options.jobs);
   const { accounts } = fakeAccounts();
   app = buildApp({
     env,
     checkDatabase: ok,
     checkStorage: ok,
     accounts,
-    uploads: { repo, storage },
+    uploads: { repo, storage, jobs },
   });
-  return { images, calls };
+  return { images, calls, queued };
 }
 
 /** Sends a request as a signed-in user (alice by default), or with no login when `user` is null. */
@@ -177,7 +205,7 @@ describe('POST /uploads', () => {
       checkDatabase: ok,
       checkStorage: ok,
       accounts: fakeAccounts().accounts,
-      uploads: { repo, storage },
+      uploads: { repo, storage, jobs: fakeJobs().jobs },
     });
     const { response } = await start();
     expect(response.statusCode).toBe(502);
@@ -254,6 +282,46 @@ describe('POST /uploads/:id/complete', () => {
     expect(calls).toContain('complete');
   });
 
+  it('hands the finished photo to the worker, once', async () => {
+    const { queued } = setup();
+    const { body } = await start('a.jpg', 1000);
+    await send({
+      method: 'POST',
+      url: `/uploads/${body.imageId}/complete`,
+      payload: { parts: parts(1) },
+    });
+    expect(queued).toEqual([body.imageId]);
+  });
+
+  it('still completes the upload when the queue is down (the worker finds the photo later)', async () => {
+    const { images } = setup({
+      jobs: {
+        processImage: async () => {
+          throw new Error('queue down');
+        },
+      },
+    });
+    const { body } = await start('a.jpg', 1000);
+    const response = await send({
+      method: 'POST',
+      url: `/uploads/${body.imageId}/complete`,
+      payload: { parts: parts(1) },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(images.get(body.imageId)?.status).toBe('UPLOADED');
+  });
+
+  it('does not queue a photo whose upload failed', async () => {
+    const { queued } = setup({ storage: { size: async () => 999 } });
+    const { body } = await start('a.jpg', 1000);
+    await send({
+      method: 'POST',
+      url: `/uploads/${body.imageId}/complete`,
+      payload: { parts: parts(1) },
+    });
+    expect(queued).toEqual([]);
+  });
+
   it('refuses when parts are missing or repeated', async () => {
     setup();
     const { body } = await start('a.arw', 100 * 1024 * 1024);
@@ -310,6 +378,78 @@ describe('DELETE /uploads/:id and GET /images', () => {
     expect(response.statusCode).toBe(200);
     expect(response.json().items).toHaveLength(1);
     expect(response.json().items[0]).toMatchObject({ originalFilename: 'a.jpg', kind: 'JPEG' });
+  });
+
+  it('does not queue a photo that was cancelled', async () => {
+    const { queued } = setup();
+    const { body } = await start();
+    await send({ method: 'DELETE', url: `/uploads/${body.imageId}` });
+    expect(queued).toEqual([]);
+  });
+});
+
+describe('GET /images: preview state and addresses', () => {
+  async function listed(worker: Partial<ImageRow>, status: 'UPLOADED' | 'FAILED' = 'UPLOADED') {
+    const { images } = setup();
+    const { body } = await start('a.jpg', 1000);
+    Object.assign(images.get(body.imageId)!, { status, worker });
+    const response = await send({ method: 'GET', url: '/images' });
+    return response.json().items[0];
+  }
+
+  it('says PENDING, with no addresses, while the worker has not finished', async () => {
+    const item = await listed({});
+    expect(item).toMatchObject({
+      previewState: 'PENDING',
+      thumbnailUrl: null,
+      previewUrl: null,
+      sha256: null,
+      problem: null,
+    });
+  });
+
+  it('says READY, and signs both copies, once the worker has made them', async () => {
+    const item = await listed({
+      processedAt: new Date(),
+      thumbnailKey: 'c/studio-alice/i/1/thumbnail.jpg',
+      previewKey: 'c/studio-alice/i/1/preview.jpg',
+      sha256: 'abc',
+      width: 6000,
+      height: 4000,
+      takenAt: new Date('2024-03-09T14:05:06Z'),
+    });
+    expect(item).toMatchObject({
+      previewState: 'READY',
+      thumbnailUrl: 'http://storage.test/c/studio-alice/i/1/thumbnail.jpg?download=1',
+      previewUrl: 'http://storage.test/c/studio-alice/i/1/preview.jpg?download=1',
+      sha256: 'abc',
+      width: 6000,
+      height: 4000,
+      takenAt: '2024-03-09T14:05:06',
+    });
+  });
+
+  it('says UNAVAILABLE, with the reason, when the worker finished without copies', async () => {
+    const item = await listed({
+      processedAt: new Date(),
+      sha256: 'abc',
+      processingError: 'This RAW file has no preview inside it.',
+    });
+    expect(item).toMatchObject({
+      previewState: 'UNAVAILABLE',
+      thumbnailUrl: null,
+      sha256: 'abc',
+      problem: 'This RAW file has no preview inside it.',
+    });
+  });
+
+  it('says UNAVAILABLE for an upload that failed, since no copies will ever come', async () => {
+    expect((await listed({}, 'FAILED')).previewState).toBe('UNAVAILABLE');
+  });
+
+  it('never signs an address when only one of the two copies exists', async () => {
+    const item = await listed({ thumbnailKey: 'c/x/i/1/thumbnail.jpg' });
+    expect(item).toMatchObject({ thumbnailUrl: null, previewUrl: null });
   });
 });
 

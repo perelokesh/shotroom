@@ -8,6 +8,8 @@ import {
   type ImageSummary,
 } from '@shotroom/shared';
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
+import { PhotoGrid } from '../photos/PhotoGrid';
+import { keepAddresses, needsPolling, type KnownAddresses } from '../photos/photos';
 import { formatBytes } from './format';
 import { cancelUpload, createUpload, sendFile } from './uploadFile';
 
@@ -35,6 +37,7 @@ export function UploadPanel({ onSessionEnded }: { onSessionEnded: () => void }) 
   const plans = useRef(new Map<number, CreateUploadResponse>());
   const queue = useRef<number[]>([]);
   const busy = useRef(false);
+  const knownAddresses = useRef(new Map<string, KnownAddresses>());
 
   const update = useCallback((id: number, changes: Partial<Item>) => {
     setItems((current) => current.map((item) => (item.id === id ? { ...item, ...changes } : item)));
@@ -61,7 +64,13 @@ export function UploadPanel({ onSessionEnded }: { onSessionEnded: () => void }) 
               : 'Could not load photos.',
           );
         }
-        setLibrary(imageListResponseSchema.parse(body).items);
+        setLibrary(
+          keepAddresses(
+            imageListResponseSchema.parse(body).items,
+            knownAddresses.current,
+            Date.now(),
+          ),
+        );
         setLibraryError(null);
       })
       .catch((error: unknown) => {
@@ -70,6 +79,13 @@ export function UploadPanel({ onSessionEnded }: { onSessionEnded: () => void }) 
       });
     return () => controller.abort();
   }, [reloads, onSessionEnded]);
+
+  // While the worker is still making previews, look again every couple of seconds.
+  useEffect(() => {
+    if (!library || !needsPolling(library)) return;
+    const timer = setTimeout(refreshLibrary, 2000);
+    return () => clearTimeout(timer);
+  }, [library, refreshLibrary]);
 
   /** Sends one file. A retry reuses the plan, so parts that already arrived are not sent again. */
   const run = useCallback(
@@ -223,38 +239,7 @@ export function UploadPanel({ onSessionEnded }: { onSessionEnded: () => void }) 
           </p>
         )}
         {library && library.length === 0 && <p className="muted">Nothing uploaded yet.</p>}
-        {library && library.length > 0 && (
-          <table className="library">
-            <thead>
-              <tr>
-                <th scope="col">File</th>
-                <th scope="col">Type</th>
-                <th scope="col">Size</th>
-                <th scope="col">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {library.map((image) => (
-                <tr key={image.id}>
-                  <td>{image.originalFilename}</td>
-                  <td>{image.kind}</td>
-                  <td>{formatBytes(image.bytes)}</td>
-                  <td
-                    className={
-                      image.status === 'UPLOADED' ? 'good' : image.status === 'FAILED' ? 'bad' : ''
-                    }
-                  >
-                    {image.status === 'UPLOADED'
-                      ? 'Uploaded'
-                      : image.status === 'FAILED'
-                        ? 'Failed'
-                        : 'Uploading'}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+        {library && library.length > 0 && <PhotoGrid photos={library} />}
       </section>
     </>
   );

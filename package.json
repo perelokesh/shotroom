@@ -33,6 +33,7 @@
     "db:seed": "pnpm --filter @shotroom/db seed",
     "verify:upload": "pnpm --filter @shotroom/api verify:upload",
     "verify:auth": "pnpm --filter @shotroom/api verify:auth",
+    "verify:processing": "pnpm --filter @shotroom/api verify:processing",
     "prepare": "husky"
   },
   "lint-staged": {

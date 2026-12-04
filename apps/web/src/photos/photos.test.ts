@@ -1,0 +1,108 @@
+import type { ImageSummary } from '@shotroom/shared';
+import { describe, expect, it } from 'vitest';
+import {
+  formatDimensions,
+  formatTakenAt,
+  keepAddresses,
+  needsPolling,
+  tileMessage,
+  type KnownAddresses,
+} from './photos';
+
+function photo(changes: Partial<ImageSummary> = {}): ImageSummary {
+  return {
+    id: 'a',
+    originalFilename: 'a.jpg',
+    kind: 'JPEG',
+    status: 'UPLOADED',
+    bytes: 1000,
+    createdAt: '2024-03-09T10:00:00.000Z',
+    previewState: 'READY',
+    width: 6000,
+    height: 4000,
+    takenAt: null,
+    sha256: null,
+    thumbnailUrl: 'http://s/t?sig=1',
+    previewUrl: 'http://s/p?sig=1',
+    problem: null,
+    ...changes,
+  };
+}
+
+describe('needsPolling', () => {
+  it('is true only while an uploaded photo waits for its preview', () => {
+    expect(needsPolling([photo({ previewState: 'PENDING' })])).toBe(true);
+    expect(needsPolling([photo(), photo({ previewState: 'UNAVAILABLE' })])).toBe(false);
+    expect(needsPolling([photo({ status: 'UPLOADING', previewState: 'PENDING' })])).toBe(false);
+    expect(needsPolling([photo({ status: 'FAILED', previewState: 'UNAVAILABLE' })])).toBe(false);
+    expect(needsPolling([])).toBe(false);
+  });
+});
+
+describe('keepAddresses', () => {
+  const fresh = () => photo({ thumbnailUrl: 'http://s/t?sig=2', previewUrl: 'http://s/p?sig=2' });
+
+  it('keeps the address a photo already had, so its picture is not loaded twice', () => {
+    const known = new Map<string, KnownAddresses>();
+    keepAddresses([photo()], known, 0);
+    const [again] = keepAddresses([fresh()], known, 60_000);
+    expect(again?.thumbnailUrl).toBe('http://s/t?sig=1');
+    expect(again?.previewUrl).toBe('http://s/p?sig=1');
+  });
+
+  it('takes the new address once the old one is half way to expiring', () => {
+    const known = new Map<string, KnownAddresses>();
+    keepAddresses([photo()], known, 0);
+    const [later] = keepAddresses([fresh()], known, 31 * 60 * 1000);
+    expect(later?.thumbnailUrl).toBe('http://s/t?sig=2');
+  });
+
+  it('forgets photos that are no longer listed', () => {
+    const known = new Map<string, KnownAddresses>();
+    keepAddresses([photo()], known, 0);
+    keepAddresses([], known, 1);
+    expect(known.size).toBe(0);
+  });
+
+  it('leaves photos without pictures alone', () => {
+    const known = new Map<string, KnownAddresses>();
+    const waiting = photo({ previewState: 'PENDING', thumbnailUrl: null, previewUrl: null });
+    expect(keepAddresses([waiting], known, 0)).toEqual([waiting]);
+    expect(known.size).toBe(0);
+  });
+});
+
+describe('formatTakenAt', () => {
+  it('shows the camera clock as written', () => {
+    expect(formatTakenAt('2024-03-09T14:05:06')).toBe('9 Mar 2024, 14:05');
+    expect(formatTakenAt('2023-12-31T00:00:00')).toBe('31 Dec 2023, 00:00');
+  });
+
+  it('returns null when there is nothing to show', () => {
+    expect(formatTakenAt(null)).toBeNull();
+    expect(formatTakenAt('yesterday')).toBeNull();
+    expect(formatTakenAt('2024-13-01T10:00:00')).toBeNull();
+  });
+});
+
+describe('formatDimensions', () => {
+  it('joins width and height', () => {
+    expect(formatDimensions(6000, 4000)).toBe('6000 × 4000');
+    expect(formatDimensions(null, 4000)).toBeNull();
+  });
+});
+
+describe('tileMessage', () => {
+  it('says nothing when the picture is there', () => {
+    expect(tileMessage(photo())).toBeNull();
+  });
+
+  it('explains every other state in plain words', () => {
+    expect(tileMessage(photo({ status: 'UPLOADING', previewState: 'PENDING' }))).toBe('Uploading…');
+    expect(tileMessage(photo({ status: 'FAILED', previewState: 'UNAVAILABLE' }))).toBe(
+      'Upload failed',
+    );
+    expect(tileMessage(photo({ previewState: 'PENDING' }))).toBe('Preparing preview…');
+    expect(tileMessage(photo({ previewState: 'UNAVAILABLE' }))).toBe('No preview');
+  });
+});

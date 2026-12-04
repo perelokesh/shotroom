@@ -1,5 +1,5 @@
 import type { PrismaClient } from '@shotroom/db';
-import type { ImageSummary, UploadImageKind } from '@shotroom/shared';
+import type { UploadImageKind } from '@shotroom/shared';
 
 export type ImageStatus = 'UPLOADING' | 'UPLOADED' | 'FAILED';
 
@@ -12,6 +12,25 @@ export interface UploadRecord {
   storageKey: string;
   uploadId: string | null;
   bytes: number;
+}
+
+/** One photo of the list, as the database holds it. The routes turn it into what the browser sees. */
+export interface ImageRow {
+  id: string;
+  originalFilename: string;
+  kind: UploadImageKind;
+  status: ImageStatus;
+  bytes: number;
+  createdAt: Date;
+  width: number | null;
+  height: number | null;
+  takenAt: Date | null;
+  sha256: string | null;
+  processedAt: Date | null;
+  processingError: string | null;
+  /** Storage keys of the two copies. Null until the worker has made them. */
+  thumbnailKey: string | null;
+  previewKey: string | null;
 }
 
 /** Everything the upload routes need from the database. Kept small so tests can use an in-memory copy. */
@@ -32,7 +51,7 @@ export interface ImageRepo {
   findUpload(companyId: string, imageId: string): Promise<UploadRecord | null>;
   /** Moves the image to a final status and forgets the provider's upload id. */
   finishUpload(imageId: string, status: 'UPLOADED' | 'FAILED'): Promise<void>;
-  list(companyId: string): Promise<ImageSummary[]>;
+  list(companyId: string): Promise<ImageRow[]>;
 }
 
 export function createPrismaImageRepo(prisma: PrismaClient): ImageRepo {
@@ -89,16 +108,30 @@ export function createPrismaImageRepo(prisma: PrismaClient): ImageRepo {
         where: { companyId, deletedAt: null },
         orderBy: { createdAt: 'desc' },
         take: 200,
-        include: { versions: { where: { kind: 'ORIGINAL' } } },
+        include: {
+          versions: { where: { kind: { in: ['ORIGINAL', 'PREVIEW', 'THUMBNAIL'] } } },
+        },
       });
-      return images.map((image) => ({
-        id: image.id,
-        originalFilename: image.originalFilename,
-        kind: image.kind,
-        status: image.status,
-        bytes: Number(image.versions[0]?.bytes ?? 0),
-        createdAt: image.createdAt.toISOString(),
-      }));
+      return images.map((image) => {
+        const version = (kind: 'ORIGINAL' | 'PREVIEW' | 'THUMBNAIL') =>
+          image.versions.find((candidate) => candidate.kind === kind);
+        return {
+          id: image.id,
+          originalFilename: image.originalFilename,
+          kind: image.kind,
+          status: image.status,
+          bytes: Number(version('ORIGINAL')?.bytes ?? 0),
+          createdAt: image.createdAt,
+          width: image.width,
+          height: image.height,
+          takenAt: image.takenAt,
+          sha256: version('ORIGINAL')?.sha256 ?? null,
+          processedAt: image.processedAt,
+          processingError: image.processingError,
+          thumbnailKey: version('THUMBNAIL')?.storageKey ?? null,
+          previewKey: version('PREVIEW')?.storageKey ?? null,
+        };
+      });
     },
   };
 }

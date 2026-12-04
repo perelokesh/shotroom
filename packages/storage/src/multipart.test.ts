@@ -32,6 +32,16 @@ const signingClient = createStorageClient({
 });
 
 describe('createUploadStorage', () => {
+  it('signs a temporary download address on the browser-facing endpoint', async () => {
+    const { client } = fakeClient();
+    const storage = createUploadStorage({ client, signingClient, bucket: 'b' });
+    const url = new URL(await storage.signDownload('c/1/i/2/thumbnail.jpg'));
+    expect(url.origin).toBe('http://localhost:8333');
+    expect(url.pathname).toBe('/b/c/1/i/2/thumbnail.jpg');
+    expect(url.searchParams.get('X-Amz-Expires')).toBe('3600');
+    expect(url.searchParams.get('X-Amz-Signature')).toBeTruthy();
+  });
+
   it('creates an upload and returns its id', async () => {
     const { client, sent } = fakeClient({ UploadId: 'abc' });
     const storage = createUploadStorage({ client, signingClient, bucket: 'b' });

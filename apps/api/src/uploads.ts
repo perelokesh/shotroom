@@ -9,17 +9,21 @@ import {
   uploadKindFromFilename,
   type CreateUploadResponse,
   type ImageListResponse,
+  type ImageSummary,
   type ListPartsResponse,
   type SignPartResponse,
 } from '@shotroom/shared';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { StudioGuard } from './accounts';
 import { fail } from './http';
-import type { ImageRepo, UploadRecord } from './images';
+import type { ImageRepo, ImageRow, UploadRecord } from './images';
+import type { JobQueue } from './jobs';
 
 export interface UploadDeps {
   repo: ImageRepo;
   storage: UploadStorage;
+  /** Where finished uploads are handed to the worker. */
+  jobs: JobQueue;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -32,7 +36,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * is scoped to that studio: an image id that belongs to another studio is simply "not found".
  */
 export function registerUploadRoutes(app: FastifyInstance, deps: UploadDeps, guard: StudioGuard) {
-  const { repo, storage } = deps;
+  const { repo, storage, jobs } = deps;
 
   /** Finds an upload that is still in progress, or answers with the right error. */
   async function openUpload(
@@ -166,6 +170,10 @@ export function registerUploadRoutes(app: FastifyInstance, deps: UploadDeps, gua
       }
 
       await repo.finishUpload(record.imageId, 'UPLOADED');
+      // The upload is already safe. If the queue is down, the worker's sweep picks the photo up later.
+      await jobs.processImage(record.imageId).catch((error: unknown) => {
+        request.log.error({ err: error }, 'could not queue the photo for processing');
+      });
       return { imageId: record.imageId, status: 'UPLOADED' as const };
     },
   );
@@ -186,6 +194,41 @@ export function registerUploadRoutes(app: FastifyInstance, deps: UploadDeps, gua
   app.get('/images', async (request, reply): Promise<ImageListResponse | FastifyReply> => {
     const companyId = await guard(request, reply);
     if (!companyId) return reply;
-    return { items: await repo.list(companyId) };
+    const rows = await repo.list(companyId);
+    return { items: await Promise.all(rows.map((row) => toSummary(row, storage))) };
   });
+}
+
+/** What the browser sees of one photo: its state, and temporary addresses for the two copies. */
+async function toSummary(row: ImageRow, storage: UploadStorage): Promise<ImageSummary> {
+  const hasCopies = row.thumbnailKey !== null && row.previewKey !== null;
+  const previewState = hasCopies
+    ? 'READY'
+    : row.status === 'FAILED' || row.processedAt
+      ? 'UNAVAILABLE'
+      : 'PENDING';
+  const [thumbnailUrl, previewUrl] =
+    row.thumbnailKey && row.previewKey
+      ? await Promise.all([
+          storage.signDownload(row.thumbnailKey),
+          storage.signDownload(row.previewKey),
+        ])
+      : [null, null];
+  return {
+    id: row.id,
+    originalFilename: row.originalFilename,
+    kind: row.kind,
+    status: row.status,
+    bytes: row.bytes,
+    createdAt: row.createdAt.toISOString(),
+    previewState,
+    width: row.width,
+    height: row.height,
+    // The camera's clock has no time zone, so none is shown: "2024-03-09T14:05:06".
+    takenAt: row.takenAt ? row.takenAt.toISOString().slice(0, 19) : null,
+    sha256: row.sha256,
+    thumbnailUrl,
+    previewUrl,
+    problem: row.processingError,
+  };
 }

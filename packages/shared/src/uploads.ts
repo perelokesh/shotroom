@@ -64,7 +64,18 @@ export type CompleteUploadRequest = z.infer<typeof completeUploadRequestSchema>;
 
 export const imageStatusSchema = z.enum(['UPLOADING', 'UPLOADED', 'FAILED']);
 
-/** One row of the image list. `bytes` is a plain number: a single file is at most 1 GiB. */
+/**
+ * Where the preview and thumbnail of a photo stand.
+ * PENDING: the worker has not finished yet. READY: both copies exist. UNAVAILABLE: the worker
+ * finished but could not make them (see `problem`); the original is still safe.
+ */
+export const previewStateSchema = z.enum(['PENDING', 'READY', 'UNAVAILABLE']);
+export type PreviewState = z.infer<typeof previewStateSchema>;
+
+/**
+ * One row of the image list. `bytes` is a plain number: a single file is at most 1 GiB.
+ * The two addresses are temporary (about an hour) and only exist when the copies do.
+ */
 export const imageSummarySchema = z.object({
   id: z.string(),
   originalFilename: z.string(),
@@ -72,6 +83,18 @@ export const imageSummarySchema = z.object({
   status: imageStatusSchema,
   bytes: z.number().int().nonnegative(),
   createdAt: z.string(),
+  previewState: previewStateSchema,
+  /** Pixels, as the photo is meant to be seen (turned upright). Null until the worker has read it. */
+  width: z.number().int().positive().nullable(),
+  height: z.number().int().positive().nullable(),
+  /** The camera's clock when the photo was taken, as written, without a time zone. */
+  takenAt: z.string().nullable(),
+  /** SHA-256 of the original file, in hex. Null until the worker has read it. */
+  sha256: z.string().nullable(),
+  thumbnailUrl: z.string().nullable(),
+  previewUrl: z.string().nullable(),
+  /** A sentence a person can read, when the copies could not be made. */
+  problem: z.string().nullable(),
 });
 export type ImageSummary = z.infer<typeof imageSummarySchema>;
 
