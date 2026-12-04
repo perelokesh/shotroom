@@ -29,11 +29,13 @@ corepack enable
 pnpm install
 cp .env.example .env
 pnpm services:up        # PostgreSQL and S3-compatible storage in Docker
+pnpm storage:setup      # lets the web app send files straight to storage (once)
 pnpm db:migrate         # first time: name it "init"
+pnpm db:seed            # creates the "Demo Studio" the uploads belong to
 pnpm dev                # api :3000, web :5173, landing :5174, worker
 ```
 
-Open http://localhost:5173. It shows whether the database and storage are reachable.
+Open http://localhost:5173. It shows whether the database and storage are reachable, and lets you upload JPEG and RAW photos. There is no login yet, so every upload goes to the Demo Studio. Run `pnpm services:reset` and you must run `pnpm storage:setup`, `pnpm db:migrate` and `pnpm db:seed` again.
 
 ## Everyday commands
 
@@ -49,6 +51,10 @@ Open http://localhost:5173. It shows whether the database and storage are reacha
 | `pnpm services:reset`       | Stop and delete local database and storage data |
 | `pnpm db:migrate`           | Create and apply a database migration           |
 | `pnpm db:studio`            | Browse the database in the browser              |
+| `pnpm db:seed`              | Create the Demo Studio (safe to run again)      |
+| `pnpm storage:setup`        | Allow browser uploads to the local bucket       |
+| `pnpm storage:check`        | Prove the storage setup works end to end        |
+| `pnpm verify:upload`        | Upload a test file through the API and compare  |
 
 ## Local services
 

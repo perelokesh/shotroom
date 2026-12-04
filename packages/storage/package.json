@@ -7,14 +7,19 @@
     ".": "./src/index.ts"
   },
   "scripts": {
+    "bootstrap": "tsx --env-file=../../.env scripts/bootstrap.ts",
+    "check": "tsx --env-file=../../.env scripts/check.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1181.0"
+    "@aws-sdk/client-s3": "^3.1181.0",
+    "@aws-sdk/s3-request-presigner": "^3.1181.0",
+    "@shotroom/config": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "catalog:",
+    "tsx": "^4.23.15",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

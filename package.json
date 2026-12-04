@@ -25,9 +25,13 @@
     "services:down": "docker compose down",
     "services:reset": "docker compose down -v",
     "services:logs": "docker compose logs -f",
+    "storage:setup": "pnpm --filter @shotroom/storage bootstrap",
+    "storage:check": "pnpm --filter @shotroom/storage check",
     "db:generate": "pnpm --filter @shotroom/db generate",
     "db:migrate": "pnpm --filter @shotroom/db migrate",
     "db:studio": "pnpm --filter @shotroom/db studio",
+    "db:seed": "pnpm --filter @shotroom/db seed",
+    "verify:upload": "pnpm --filter @shotroom/api verify:upload",
     "prepare": "husky"
   },
   "lint-staged": {
