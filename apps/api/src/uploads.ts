@@ -13,6 +13,8 @@ import {
   type SignPartResponse,
 } from '@shotroom/shared';
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { StudioGuard } from './accounts';
+import { fail } from './http';
 import type { ImageRepo, UploadRecord } from './images';
 
 export interface UploadDeps {
@@ -22,28 +24,15 @@ export interface UploadDeps {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function fail(reply: FastifyReply, status: number, error: string) {
-  return reply.code(status).send({ error });
-}
-
 /**
  * Upload routes. The browser sends the file straight to storage, in parts; the API only
  * creates the upload, signs the part addresses, and completes it.
  *
- * TEMPORARY: there is no login yet, so every request acts for the seeded studio.
- * These routes must never be deployed in this form. Stage 5 puts login in front of them.
+ * Every route first asks the guard which studio the signed-in user works in. Everything below
+ * is scoped to that studio: an image id that belongs to another studio is simply "not found".
  */
-export function registerUploadRoutes(app: FastifyInstance, deps: UploadDeps) {
+export function registerUploadRoutes(app: FastifyInstance, deps: UploadDeps, guard: StudioGuard) {
   const { repo, storage } = deps;
-
-  async function companyOr503(reply: FastifyReply): Promise<string | null> {
-    const companyId = await repo.currentCompanyId();
-    if (!companyId) {
-      void fail(reply, 503, 'No studio exists yet. Run "pnpm db:seed" first.');
-      return null;
-    }
-    return companyId;
-  }
 
   /** Finds an upload that is still in progress, or answers with the right error. */
   async function openUpload(
@@ -64,7 +53,7 @@ export function registerUploadRoutes(app: FastifyInstance, deps: UploadDeps) {
   }
 
   app.post('/uploads', async (request, reply): Promise<CreateUploadResponse | FastifyReply> => {
-    const companyId = await companyOr503(reply);
+    const companyId = await guard(request, reply);
     if (!companyId) return reply;
 
     const body = createUploadRequestSchema.safeParse(request.body);
@@ -86,11 +75,13 @@ export function registerUploadRoutes(app: FastifyInstance, deps: UploadDeps) {
     const storageKey = imageVersionKey(companyId, imageId, 'original', extension);
     const contentType = kind === 'JPEG' ? 'image/jpeg' : 'application/octet-stream';
 
-    let uploadId: string;
+    let uploadId: string | undefined;
     try {
       uploadId = await storage.create(storageKey, contentType);
       await repo.attachOriginal({ imageId, companyId, storageKey, contentType, bytes, uploadId });
     } catch (error) {
+      // If storage already started the upload, throw it away so no unused parts are left behind.
+      if (uploadId) await storage.abort(storageKey, uploadId).catch(() => {});
       await repo.finishUpload(imageId, 'FAILED').catch(() => {});
       request.log.error({ err: error }, 'could not start upload');
       return fail(reply, 502, 'Storage is not available. Try again in a moment.');
@@ -107,7 +98,7 @@ export function registerUploadRoutes(app: FastifyInstance, deps: UploadDeps) {
   app.get<{ Params: { imageId: string; partNumber: string } }>(
     '/uploads/:imageId/parts/:partNumber/url',
     async (request, reply): Promise<SignPartResponse | FastifyReply> => {
-      const companyId = await companyOr503(reply);
+      const companyId = await guard(request, reply);
       if (!companyId) return reply;
       const record = await openUpload(companyId, request.params.imageId, reply);
       if (!record?.uploadId) return reply;
@@ -128,7 +119,7 @@ export function registerUploadRoutes(app: FastifyInstance, deps: UploadDeps) {
   app.get<{ Params: { imageId: string } }>(
     '/uploads/:imageId/parts',
     async (request, reply): Promise<ListPartsResponse | FastifyReply> => {
-      const companyId = await companyOr503(reply);
+      const companyId = await guard(request, reply);
       if (!companyId) return reply;
       const record = await openUpload(companyId, request.params.imageId, reply);
       if (!record?.uploadId) return reply;
@@ -139,7 +130,7 @@ export function registerUploadRoutes(app: FastifyInstance, deps: UploadDeps) {
   app.post<{ Params: { imageId: string } }>(
     '/uploads/:imageId/complete',
     async (request, reply) => {
-      const companyId = await companyOr503(reply);
+      const companyId = await guard(request, reply);
       if (!companyId) return reply;
       const record = await openUpload(companyId, request.params.imageId, reply);
       if (!record?.uploadId) return reply;
@@ -180,7 +171,7 @@ export function registerUploadRoutes(app: FastifyInstance, deps: UploadDeps) {
   );
 
   app.delete<{ Params: { imageId: string } }>('/uploads/:imageId', async (request, reply) => {
-    const companyId = await companyOr503(reply);
+    const companyId = await guard(request, reply);
     if (!companyId) return reply;
     const record = await openUpload(companyId, request.params.imageId, reply);
     if (!record?.uploadId) return reply;
@@ -192,8 +183,8 @@ export function registerUploadRoutes(app: FastifyInstance, deps: UploadDeps) {
     return reply.code(204).send();
   });
 
-  app.get('/images', async (_request, reply): Promise<ImageListResponse | FastifyReply> => {
-    const companyId = await companyOr503(reply);
+  app.get('/images', async (request, reply): Promise<ImageListResponse | FastifyReply> => {
+    const companyId = await guard(request, reply);
     if (!companyId) return reply;
     return { items: await repo.list(companyId) };
   });

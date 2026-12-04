@@ -27,6 +27,11 @@ export const envSchema = z.object({
   S3_SECRET_ACCESS_KEY: z.string().min(1),
   S3_BUCKET: z.string().min(3),
   S3_FORCE_PATH_STYLE: booleanString,
+
+  /** Signs login cookies. At least 32 random characters. Generate with: openssl rand -base64 32 */
+  BETTER_AUTH_SECRET: z
+    .string()
+    .min(32, 'must be at least 32 characters (openssl rand -base64 32)'),
 });
 
 export type Env = z.infer<typeof envSchema>;

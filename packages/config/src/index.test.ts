@@ -10,6 +10,7 @@ const valid = {
   S3_ACCESS_KEY_ID: 'key',
   S3_SECRET_ACCESS_KEY: 'secret',
   S3_BUCKET: 'bucket-dev',
+  BETTER_AUTH_SECRET: 'a-test-secret-that-is-at-least-32-chars',
 };
 
 describe('parseEnv', () => {
@@ -31,5 +32,9 @@ describe('parseEnv', () => {
   it('fails when a required variable is missing', () => {
     const { S3_BUCKET: _removed, ...rest } = valid;
     expect(() => parseEnv(rest)).toThrow(/S3_BUCKET/);
+  });
+
+  it('rejects a login secret that is too short', () => {
+    expect(() => parseEnv({ ...valid, BETTER_AUTH_SECRET: 'short' })).toThrow(/BETTER_AUTH_SECRET/);
   });
 });
