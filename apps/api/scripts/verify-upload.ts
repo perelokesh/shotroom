@@ -1,7 +1,8 @@
-// Uploads a real file through the running API the way the browser does, then proves it arrived intact.
+// Signs up a throwaway user, then uploads a real file through the running API the way the browser does,
+// and proves it arrived intact. (Each run leaves one throwaway test user and studio in your local database.)
 //   pnpm verify:upload                     uploads a random 70 MB .arw test file (3 parts)
 //   pnpm verify:upload ~/Pictures/a.jpg    uploads your own file
-// The API must be running (pnpm dev) and the seed must have been run (pnpm db:seed).
+// The API must be running (pnpm dev). Needs the database, storage and BETTER_AUTH_SECRET set up as in the README.
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { open, stat, writeFile, rm } from 'node:fs/promises';
@@ -11,9 +12,11 @@ import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { loadEnv } from '@shotroom/config';
 import { createPrismaClient } from '@shotroom/db';
 import { createStorageClient } from '@shotroom/storage';
+import { signUpWithStudio } from './signed-in-client';
 
 const env = loadEnv();
 const api = `http://localhost:${env.API_PORT}`;
+const me = await signUpWithStudio(api, env.WEB_ORIGIN, 'verify-upload');
 let failed = false;
 function step(ok: boolean, message: string) {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${message}`);
@@ -35,7 +38,7 @@ async function json<T>(response: Response): Promise<T> {
 let path = process.argv[2];
 let temporary = false;
 if (!path) {
-  path = join(tmpdir(), `shotroom-verify-${Date.now()}.arw`);
+  path = join(tmpdir(), `shootroom-verify-${Date.now()}.arw`);
   await writeFile(path, randomBytes(70 * 1024 * 1024));
   temporary = true;
 }
@@ -55,7 +58,7 @@ const storage = createStorageClient({
 
 try {
   const plan = await json<{ imageId: string; partSize: number; partCount: number }>(
-    await fetch(`${api}/uploads`, {
+    await me.call(`/uploads`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ filename, bytes: size }),
@@ -72,7 +75,7 @@ try {
     const buffer = Buffer.alloc(length);
     await handle.read(buffer, 0, length, start);
     const { url } = await json<{ url: string }>(
-      await fetch(`${api}/uploads/${plan.imageId}/parts/${partNumber}/url`),
+      await me.call(`/uploads/${plan.imageId}/parts/${partNumber}/url`),
     );
     const response = await fetch(url, { method: 'PUT', body: buffer });
     const etag = response.headers.get('etag');
@@ -86,7 +89,7 @@ try {
   step(true, 'sent part 1');
 
   const existing = await json<{ parts: { partNumber: number; etag: string }[] }>(
-    await fetch(`${api}/uploads/${plan.imageId}/parts`),
+    await me.call(`/uploads/${plan.imageId}/parts`),
   );
   step(
     existing.parts.some((part) => part.partNumber === 1),
@@ -104,7 +107,7 @@ try {
 
   const parts = [...etags.entries()].map(([partNumber, etag]) => ({ partNumber, etag }));
   const done = await json<{ status: string }>(
-    await fetch(`${api}/uploads/${plan.imageId}/complete`, {
+    await me.call(`/uploads/${plan.imageId}/complete`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ parts }),
@@ -113,7 +116,7 @@ try {
   step(done.status === 'UPLOADED', 'API completed the upload');
 
   const list = await json<{ items: { id: string; status: string; bytes: number }[] }>(
-    await fetch(`${api}/images`),
+    await me.call(`/images`),
   );
   const row = list.items.find((item) => item.id === plan.imageId);
   step(

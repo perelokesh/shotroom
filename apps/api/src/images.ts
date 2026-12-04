@@ -16,11 +16,6 @@ export interface UploadRecord {
 
 /** Everything the upload routes need from the database. Kept small so tests can use an in-memory copy. */
 export interface ImageRepo {
-  /**
-   * Temporary until login exists (Stage 5): the oldest studio that is not deleted.
-   * It is the studio created by `pnpm db:seed`.
-   */
-  currentCompanyId(): Promise<string | null>;
   createImage(input: {
     companyId: string;
     originalFilename: string;
@@ -42,15 +37,6 @@ export interface ImageRepo {
 
 export function createPrismaImageRepo(prisma: PrismaClient): ImageRepo {
   return {
-    async currentCompanyId() {
-      const company = await prisma.company.findFirst({
-        where: { deletedAt: null },
-        orderBy: { createdAt: 'asc' },
-        select: { id: true },
-      });
-      return company?.id ?? null;
-    },
-
     async createImage({ companyId, originalFilename, kind }) {
       const image = await prisma.image.create({
         data: { companyId, originalFilename, kind },

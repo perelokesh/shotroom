@@ -175,3 +175,71 @@ button:focus-visible,
   border-bottom: 1px solid #d5d8d3;
   text-align: left;
 }
+
+.top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.who {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  color: #3a4046;
+  font-size: 0.875rem;
+}
+
+.card {
+  max-width: 24rem;
+  margin-top: 1.5rem;
+  padding: 1.25rem;
+  border: 1px solid #c4c8c2;
+  border-radius: 0.5rem;
+  background: #fff;
+}
+
+.card h2 {
+  margin-top: 0;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-bottom: 0.75rem;
+  font-weight: 600;
+}
+
+.field input {
+  padding: 0.5rem;
+  border: 1px solid #8a9199;
+  border-radius: 0.25rem;
+  font: inherit;
+  font-weight: 400;
+}
+
+.field input:focus-visible {
+  outline: 3px solid #2457d6;
+  outline-offset: 1px;
+}
+
+.hint {
+  color: #5b6269;
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+.actions {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  margin-top: 1rem;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}

@@ -4,15 +4,15 @@ import type { PartInfo, UploadStorage } from '@shotroom/storage';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
 import type { ImageRepo, ImageStatus, UploadRecord } from './images';
+import { fakeAccounts } from './test-doubles';
 
 const env = { NODE_ENV: 'test' as const, WEB_ORIGIN: 'http://localhost:5173' };
 const ok = async () => {};
 
 /** A database kept in memory. */
-function memoryRepo(withCompany = true) {
+function memoryRepo() {
   const images = new Map<string, UploadRecord & { filename: string; createdAt: Date }>();
   const repo: ImageRepo = {
-    currentCompanyId: async () => (withCompany ? 'company-1' : null),
     createImage: async ({ companyId, originalFilename, kind }) => {
       const imageId = randomUUID();
       images.set(imageId, {
@@ -39,15 +39,17 @@ function memoryRepo(withCompany = true) {
     finishUpload: async (imageId, status) => {
       Object.assign(images.get(imageId)!, { status, uploadId: null });
     },
-    list: async (): Promise<ImageSummary[]> =>
-      [...images.values()].map((image) => ({
-        id: image.imageId,
-        originalFilename: image.filename,
-        kind: image.kind,
-        status: image.status as ImageStatus,
-        bytes: image.bytes,
-        createdAt: image.createdAt.toISOString(),
-      })),
+    list: async (companyId): Promise<ImageSummary[]> =>
+      [...images.values()]
+        .filter((image) => image.companyId === companyId)
+        .map((image) => ({
+          id: image.imageId,
+          originalFilename: image.filename,
+          kind: image.kind,
+          status: image.status as ImageStatus,
+          bytes: image.bytes,
+          createdAt: image.createdAt.toISOString(),
+        })),
   };
   return { repo, images };
 }
@@ -80,15 +82,30 @@ afterEach(async () => {
   await app.close();
 });
 
-function setup(options: { withCompany?: boolean; storage?: Partial<UploadStorage> } = {}) {
-  const { repo, images } = memoryRepo(options.withCompany ?? true);
+function setup(options: { storage?: Partial<UploadStorage> } = {}) {
+  const { repo, images } = memoryRepo();
   const { storage, calls } = fakeStorage(options.storage);
-  app = buildApp({ env, checkDatabase: ok, checkStorage: ok, uploads: { repo, storage } });
+  const { accounts } = fakeAccounts();
+  app = buildApp({
+    env,
+    checkDatabase: ok,
+    checkStorage: ok,
+    accounts,
+    uploads: { repo, storage },
+  });
   return { images, calls };
 }
 
+/** Sends a request as a signed-in user (alice by default), or with no login when `user` is null. */
+function send(
+  options: { method: 'GET' | 'POST' | 'DELETE'; url: string; payload?: object },
+  user: string | null = 'alice',
+) {
+  return app.inject({ ...options, headers: user ? { 'x-test-user': user } : {} });
+}
+
 async function start(filename = 'IMG_0001.JPG', bytes = 1000) {
-  const response = await app.inject({
+  const response = await send({
     method: 'POST',
     url: '/uploads',
     payload: { filename, bytes },
@@ -105,7 +122,7 @@ describe('POST /uploads', () => {
     const { response, body } = await start('IMG_0001.JPG', 1000);
     expect(response.statusCode).toBe(200);
     expect(body).toMatchObject({ uploadId: 'upload-1', partSize: UPLOAD_PART_SIZE, partCount: 1 });
-    expect(calls[0]).toMatch(/^create c\/company-1\/i\/.+\/original\.jpg$/);
+    expect(calls[0]).toMatch(/^create c\/studio-alice\/i\/.+\/original\.jpg$/);
   });
 
   it('uses several parts for a big RAW file', async () => {
@@ -128,11 +145,44 @@ describe('POST /uploads', () => {
     expect((await start('a.jpg', 2 * 1024 * 1024 * 1024)).response.statusCode).toBe(400);
   });
 
-  it('tells you to seed the database when there is no studio', async () => {
-    setup({ withCompany: false });
+  it('refuses people who are not signed in', async () => {
+    const { images } = setup();
+    const response = await send(
+      { method: 'POST', url: '/uploads', payload: { filename: 'a.jpg', bytes: 10 } },
+      null,
+    );
+    expect(response.statusCode).toBe(401);
+    expect(images.size).toBe(0);
+  });
+
+  it('asks a signed-in person without a studio to create one first', async () => {
+    const { images } = setup();
+    const response = await send(
+      { method: 'POST', url: '/uploads', payload: { filename: 'a.jpg', bytes: 10 } },
+      'carol',
+    );
+    expect(response.statusCode).toBe(403);
+    expect(response.json().error).toContain('Create your studio');
+    expect(images.size).toBe(0);
+  });
+
+  it('throws the upload away in storage when it cannot be recorded', async () => {
+    const { repo, images } = memoryRepo();
+    repo.attachOriginal = async () => {
+      throw new Error('database down');
+    };
+    const { storage, calls } = fakeStorage();
+    app = buildApp({
+      env,
+      checkDatabase: ok,
+      checkStorage: ok,
+      accounts: fakeAccounts().accounts,
+      uploads: { repo, storage },
+    });
     const { response } = await start();
-    expect(response.statusCode).toBe(503);
-    expect(response.json().error).toContain('pnpm db:seed');
+    expect(response.statusCode).toBe(502);
+    expect([...images.values()][0]?.status).toBe('FAILED');
+    expect(calls).toContain('abort');
   });
 
   it('marks the image failed when storage is down', async () => {
@@ -153,7 +203,7 @@ describe('signing and listing parts', () => {
   it('signs a part that belongs to the file', async () => {
     setup();
     const { body } = await start();
-    const response = await app.inject({
+    const response = await send({
       method: 'GET',
       url: `/uploads/${body.imageId}/parts/1/url`,
     });
@@ -164,7 +214,7 @@ describe('signing and listing parts', () => {
   it('refuses a part number outside the file', async () => {
     setup();
     const { body } = await start('a.jpg', 1000);
-    const response = await app.inject({
+    const response = await send({
       method: 'GET',
       url: `/uploads/${body.imageId}/parts/2/url`,
     });
@@ -174,16 +224,16 @@ describe('signing and listing parts', () => {
   it('lists the parts storage already has, so an upload can continue', async () => {
     setup();
     const { body } = await start();
-    const response = await app.inject({ method: 'GET', url: `/uploads/${body.imageId}/parts` });
+    const response = await send({ method: 'GET', url: `/uploads/${body.imageId}/parts` });
     expect(response.json()).toEqual({ parts: [{ partNumber: 1, etag: '"a"', size: 10 }] });
   });
 
   it('answers 404 for an unknown or malformed id', async () => {
     setup();
-    expect((await app.inject({ method: 'GET', url: '/uploads/nope/parts' })).statusCode).toBe(404);
-    expect(
-      (await app.inject({ method: 'GET', url: `/uploads/${randomUUID()}/parts` })).statusCode,
-    ).toBe(404);
+    expect((await send({ method: 'GET', url: '/uploads/nope/parts' })).statusCode).toBe(404);
+    expect((await send({ method: 'GET', url: `/uploads/${randomUUID()}/parts` })).statusCode).toBe(
+      404,
+    );
   });
 });
 
@@ -194,7 +244,7 @@ describe('POST /uploads/:id/complete', () => {
   it('completes when every part is present and the size matches', async () => {
     const { images, calls } = setup();
     const { body } = await start('a.jpg', 1000);
-    const response = await app.inject({
+    const response = await send({
       method: 'POST',
       url: `/uploads/${body.imageId}/complete`,
       payload: { parts: parts(1) },
@@ -207,13 +257,13 @@ describe('POST /uploads/:id/complete', () => {
   it('refuses when parts are missing or repeated', async () => {
     setup();
     const { body } = await start('a.arw', 100 * 1024 * 1024);
-    const missing = await app.inject({
+    const missing = await send({
       method: 'POST',
       url: `/uploads/${body.imageId}/complete`,
       payload: { parts: parts(3) },
     });
     expect(missing.statusCode).toBe(400);
-    const repeated = await app.inject({
+    const repeated = await send({
       method: 'POST',
       url: `/uploads/${body.imageId}/complete`,
       payload: { parts: [...parts(3), { partNumber: 3, etag: '"x"' }] },
@@ -224,7 +274,7 @@ describe('POST /uploads/:id/complete', () => {
   it('marks the image failed when the stored size is wrong', async () => {
     const { images } = setup({ storage: { size: async () => 999 } });
     const { body } = await start('a.jpg', 1000);
-    const response = await app.inject({
+    const response = await send({
       method: 'POST',
       url: `/uploads/${body.imageId}/complete`,
       payload: { parts: parts(1) },
@@ -237,8 +287,8 @@ describe('POST /uploads/:id/complete', () => {
     setup();
     const { body } = await start('a.jpg', 1000);
     const url = `/uploads/${body.imageId}/complete`;
-    await app.inject({ method: 'POST', url, payload: { parts: parts(1) } });
-    const again = await app.inject({ method: 'POST', url, payload: { parts: parts(1) } });
+    await send({ method: 'POST', url, payload: { parts: parts(1) } });
+    const again = await send({ method: 'POST', url, payload: { parts: parts(1) } });
     expect(again.statusCode).toBe(409);
   });
 });
@@ -247,7 +297,7 @@ describe('DELETE /uploads/:id and GET /images', () => {
   it('cancels an upload in storage and marks it failed', async () => {
     const { images, calls } = setup();
     const { body } = await start();
-    const response = await app.inject({ method: 'DELETE', url: `/uploads/${body.imageId}` });
+    const response = await send({ method: 'DELETE', url: `/uploads/${body.imageId}` });
     expect(response.statusCode).toBe(204);
     expect(calls).toContain('abort');
     expect(images.get(body.imageId)?.status).toBe('FAILED');
@@ -256,9 +306,55 @@ describe('DELETE /uploads/:id and GET /images', () => {
   it('lists images', async () => {
     setup();
     await start('a.jpg', 1000);
-    const response = await app.inject({ method: 'GET', url: '/images' });
+    const response = await send({ method: 'GET', url: '/images' });
     expect(response.statusCode).toBe(200);
     expect(response.json().items).toHaveLength(1);
     expect(response.json().items[0]).toMatchObject({ originalFilename: 'a.jpg', kind: 'JPEG' });
+  });
+});
+
+describe('studios cannot see each other', () => {
+  it("answers 404 for another studio's upload on every route", async () => {
+    setup();
+    const { body } = await start('a.jpg', 1000);
+    const id = body.imageId;
+    const attempts = [
+      send({ method: 'GET', url: `/uploads/${id}/parts` }, 'bob'),
+      send({ method: 'GET', url: `/uploads/${id}/parts/1/url` }, 'bob'),
+      send(
+        {
+          method: 'POST',
+          url: `/uploads/${id}/complete`,
+          payload: { parts: [{ partNumber: 1, etag: '"a"' }] },
+        },
+        'bob',
+      ),
+      send({ method: 'DELETE', url: `/uploads/${id}` }, 'bob'),
+    ];
+    for (const response of await Promise.all(attempts)) expect(response.statusCode).toBe(404);
+  });
+
+  it("lists only the signed-in studio's images", async () => {
+    setup();
+    await start('alice.jpg', 1000);
+    const bobs = await send({ method: 'GET', url: '/images' }, 'bob');
+    expect(bobs.json().items).toHaveLength(0);
+  });
+
+  it('refuses every upload route without a login', async () => {
+    setup();
+    const { body } = await start('a.jpg', 1000);
+    const id = body.imageId;
+    const routes = [
+      { method: 'GET', url: '/images' },
+      { method: 'POST', url: '/uploads', payload: { filename: 'a.jpg', bytes: 10 } },
+      { method: 'GET', url: `/uploads/${id}/parts` },
+      { method: 'GET', url: `/uploads/${id}/parts/1/url` },
+      { method: 'POST', url: `/uploads/${id}/complete`, payload: { parts: [] } },
+      { method: 'DELETE', url: `/uploads/${id}` },
+    ] as const;
+    for (const route of routes) {
+      expect((await send(route, null)).statusCode, `${route.method} ${route.url}`).toBe(401);
+    }
   });
 });

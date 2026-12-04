@@ -9,7 +9,8 @@
     "build": "tsdown",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "verify:upload": "tsx --env-file=../../.env scripts/verify-upload.ts"
+    "verify:upload": "tsx --env-file=../../.env scripts/verify-upload.ts",
+    "verify:auth": "tsx --env-file=../../.env scripts/verify-auth.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1181.0",
@@ -18,6 +19,7 @@
     "@shotroom/db": "workspace:*",
     "@shotroom/shared": "workspace:*",
     "@shotroom/storage": "workspace:*",
+    "better-auth": "1.7.29",
     "fastify": "^5.12.8"
   },
   "devDependencies": {

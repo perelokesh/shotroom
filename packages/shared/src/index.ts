@@ -31,3 +31,4 @@ export type Readiness = z.infer<typeof readinessSchema>;
 
 export * from './image-files';
 export * from './uploads';
+export * from './studios';

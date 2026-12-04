@@ -2,6 +2,7 @@ import cors from '@fastify/cors';
 import type { Env } from '@shotroom/config';
 import type { Liveness, Readiness } from '@shotroom/shared';
 import Fastify, { type FastifyInstance } from 'fastify';
+import { createStudioGuard, registerAccountRoutes, type AccountDeps } from './accounts';
 import { registerUploadRoutes, type UploadDeps } from './uploads';
 
 export interface AppDeps {
@@ -9,7 +10,9 @@ export interface AppDeps {
   /** Each check resolves when healthy and throws when not. */
   checkDatabase: () => Promise<void>;
   checkStorage: () => Promise<void>;
-  /** Upload routes. Left out in tests that only exercise health checks. */
+  /** Login, /me and /studio. Left out in tests that only exercise health checks. */
+  accounts?: AccountDeps;
+  /** Upload routes. They need `accounts` too, because every upload belongs to a signed-in studio. */
   uploads?: UploadDeps;
 }
 
@@ -40,6 +43,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   void app.register(cors, {
     origin: deps.env.WEB_ORIGIN,
     methods: ['GET', 'HEAD', 'POST', 'DELETE'],
+    credentials: true,
   });
 
   // Liveness: the process is up. Used by Docker and hosting health checks.
@@ -56,7 +60,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return { status: healthy ? 'ok' : 'degraded', checks: { database, storage } };
   });
 
-  if (deps.uploads) registerUploadRoutes(app, deps.uploads);
+  if (deps.accounts) registerAccountRoutes(app, deps.accounts);
+  if (deps.uploads) {
+    if (!deps.accounts) throw new Error('Upload routes need login: pass `accounts` as well.');
+    registerUploadRoutes(app, deps.uploads, createStudioGuard(deps.accounts));
+  }
 
   return app;
 }

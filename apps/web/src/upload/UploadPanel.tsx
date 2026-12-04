@@ -25,7 +25,7 @@ const ACCEPT = UPLOAD_EXTENSIONS.map((extension) => `.${extension}`).join(',');
 let nextId = 1;
 
 /** Lets the person pick photos and sends them, one file at a time, straight to storage. */
-export function UploadPanel() {
+export function UploadPanel({ onSessionEnded }: { onSessionEnded: () => void }) {
   const [items, setItems] = useState<Item[]>([]);
   const [library, setLibrary] = useState<ImageSummary[] | null>(null);
   const [libraryError, setLibraryError] = useState<string | null>(null);
@@ -48,6 +48,11 @@ export function UploadPanel() {
     const controller = new AbortController();
     fetch('/api/images', { signal: controller.signal })
       .then(async (response) => {
+        if (response.status === 401) {
+          // The login ended (it expires after 14 days, or the person signed out in another tab).
+          onSessionEnded();
+          return;
+        }
         const body: unknown = await response.json();
         if (!response.ok) {
           throw new Error(
@@ -64,7 +69,7 @@ export function UploadPanel() {
         setLibraryError(error instanceof Error ? error.message : 'Could not load photos.');
       });
     return () => controller.abort();
-  }, [reloads]);
+  }, [reloads, onSessionEnded]);
 
   /** Sends one file. A retry reuses the plan, so parts that already arrived are not sent again. */
   const run = useCallback(

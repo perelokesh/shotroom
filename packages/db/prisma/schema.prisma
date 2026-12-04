@@ -45,6 +45,7 @@ model Company {
 
   images        Image[]
   imageVersions ImageVersion[]
+  memberships   Membership[]
 }
 
 /// One photo. The files that belong to it are ImageVersion rows.
@@ -85,4 +86,85 @@ model ImageVersion {
 
   @@unique([imageId, kind])
   @@index([companyId])
+}
+
+enum MembershipRole {
+  OWNER
+  MEMBER
+}
+
+/// Who may work inside which studio. Every request to company data is checked against this table.
+model Membership {
+  id        String         @id @default(uuid(7))
+  userId    String
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  companyId String
+  company   Company        @relation(fields: [companyId], references: [id])
+  role      MembershipRole @default(MEMBER)
+  createdAt DateTime       @default(now())
+
+  @@unique([userId, companyId])
+  @@index([companyId])
+}
+
+// The four models below are the ones Better Auth (login) reads and writes.
+// Their field names are fixed by Better Auth. Do not rename them.
+
+model User {
+  id            String   @id @default(uuid(7))
+  name          String
+  email         String   @unique
+  emailVerified Boolean  @default(false)
+  image         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  sessions    Session[]
+  accounts    Account[]
+  memberships Membership[]
+}
+
+model Session {
+  id        String   @id @default(uuid(7))
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+/// Holds the password hash for email and password login (never the password itself).
+model Account {
+  id                    String    @id @default(uuid(7))
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+}
+
+model Verification {
+  id         String   @id @default(uuid(7))
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @default(now()) @updatedAt
+
+  @@index([identifier])
 }

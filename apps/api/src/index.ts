@@ -1,7 +1,9 @@
 import { loadEnv } from '@shotroom/config';
 import { createPrismaClient } from '@shotroom/db';
 import { assertBucketReachable, createStorageClient, createUploadStorage } from '@shotroom/storage';
+import { createPrismaStudioRepo } from './accounts';
 import { buildApp } from './app';
+import { createAuth, toAuthPort } from './auth';
 import { createPrismaImageRepo } from './images';
 
 const env = loadEnv();
@@ -25,6 +27,12 @@ const app = buildApp({
     await prisma.$queryRaw`SELECT 1`;
   },
   checkStorage: () => assertBucketReachable(storage, env.S3_BUCKET),
+  accounts: {
+    auth: toAuthPort(
+      createAuth({ prisma, secret: env.BETTER_AUTH_SECRET, webOrigin: env.WEB_ORIGIN }),
+    ),
+    studios: createPrismaStudioRepo(prisma),
+  },
   uploads: {
     repo: createPrismaImageRepo(prisma),
     storage: createUploadStorage({

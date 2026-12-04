@@ -20,7 +20,7 @@ Studios upload RAW files of 25 to 100 MB each, often hundreds at a time, over ho
 ## Consequences
 
 - Large uploads survive flaky connections and cost the API almost nothing.
-- **The upload routes have no login yet.** They act for the oldest studio in the database (the seeded "Demo Studio"). This is only acceptable on a developer's own machine. They must not be deployed until Stage 5 puts login in front of them.
+- **The upload routes have no login yet.** They act for the oldest studio in the database (the seeded "Demo Studio"). This is only acceptable on a developer's own machine. This was replaced by login and studio ownership in ADR 6.
 - Uploads that are started and never finished leave unused parts in storage. Cleaning them up, plus per-studio limits and rate limits, comes in the hardening stage.
 - The SHA-256 of each original is not stored yet. Stage 5 fills it in with a background job. Until then `pnpm verify:upload` proves, for one file, that what is stored is identical to what was sent.
 - An interrupted upload continues from the Retry button, but only while the page stays open. Continuing after the page was closed needs the web app to remember the upload, which comes later.

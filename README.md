@@ -28,33 +28,33 @@ You need Node 24 (or 22.12 or newer), pnpm 10 and Docker Desktop (or OrbStack).
 corepack enable
 pnpm install
 cp .env.example .env
+printf 'BETTER_AUTH_SECRET=%s\n' "$(openssl rand -base64 32)" >> .env   # signs logins; keep it private
 pnpm services:up        # PostgreSQL and S3-compatible storage in Docker
 pnpm storage:setup      # lets the web app send files straight to storage (once)
 pnpm db:migrate         # first time: name it "init"
-pnpm db:seed            # creates the "Demo Studio" the uploads belong to
 pnpm dev                # api :3000, web :5173, landing :5174, worker
 ```
 
-Open http://localhost:5173. It shows whether the database and storage are reachable, and lets you upload JPEG and RAW photos. There is no login yet, so every upload goes to the Demo Studio. Run `pnpm services:reset` and you must run `pnpm storage:setup`, `pnpm db:migrate` and `pnpm db:seed` again.
+Open http://localhost:5173. It shows whether the database and storage are reachable, and lets you upload JPEG and RAW photos. Create an account, name your studio, and the uploads belong to it. Run `pnpm services:reset` and you must run `pnpm storage:setup` and `pnpm db:migrate` again.
 
 ## Everyday commands
 
-| Command                     | What it does                                    |
-| --------------------------- | ----------------------------------------------- |
-| `pnpm dev`                  | Runs every app with live reload                 |
-| `pnpm check`                | Lint, format check, type check, tests and build |
-| `pnpm lint` / `lint:fix`    | ESLint                                          |
-| `pnpm format`               | Prettier                                        |
-| `pnpm typecheck`            | TypeScript, every package                       |
-| `pnpm test`                 | Vitest, every package                           |
-| `pnpm services:up` / `down` | Start or stop Docker services                   |
-| `pnpm services:reset`       | Stop and delete local database and storage data |
-| `pnpm db:migrate`           | Create and apply a database migration           |
-| `pnpm db:studio`            | Browse the database in the browser              |
-| `pnpm db:seed`              | Create the Demo Studio (safe to run again)      |
-| `pnpm storage:setup`        | Allow browser uploads to the local bucket       |
-| `pnpm storage:check`        | Prove the storage setup works end to end        |
-| `pnpm verify:upload`        | Upload a test file through the API and compare  |
+| Command                     | What it does                                       |
+| --------------------------- | -------------------------------------------------- |
+| `pnpm dev`                  | Runs every app with live reload                    |
+| `pnpm check`                | Lint, format check, type check, tests and build    |
+| `pnpm lint` / `lint:fix`    | ESLint                                             |
+| `pnpm format`               | Prettier                                           |
+| `pnpm typecheck`            | TypeScript, every package                          |
+| `pnpm test`                 | Vitest, every package                              |
+| `pnpm services:up` / `down` | Start or stop Docker services                      |
+| `pnpm services:reset`       | Stop and delete local database and storage data    |
+| `pnpm db:migrate`           | Create and apply a database migration              |
+| `pnpm db:studio`            | Browse the database in the browser                 |
+| `pnpm storage:setup`        | Allow browser uploads to the local bucket          |
+| `pnpm storage:check`        | Prove the storage setup works end to end           |
+| `pnpm verify:upload`        | Upload a test file through the API and compare     |
+| `pnpm verify:auth`          | Check login and that studios cannot see each other |
 
 ## Local services
 
