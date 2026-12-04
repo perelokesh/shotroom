@@ -2,12 +2,15 @@ import cors from '@fastify/cors';
 import type { Env } from '@shotroom/config';
 import type { Liveness, Readiness } from '@shotroom/shared';
 import Fastify, { type FastifyInstance } from 'fastify';
+import { registerUploadRoutes, type UploadDeps } from './uploads';
 
 export interface AppDeps {
   env: Pick<Env, 'NODE_ENV' | 'WEB_ORIGIN'>;
   /** Each check resolves when healthy and throws when not. */
   checkDatabase: () => Promise<void>;
   checkStorage: () => Promise<void>;
+  /** Upload routes. Left out in tests that only exercise health checks. */
+  uploads?: UploadDeps;
 }
 
 const CHECK_TIMEOUT_MS = 2000;
@@ -34,7 +37,10 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         : { level: deps.env.NODE_ENV === 'production' ? 'info' : 'debug' },
   });
 
-  void app.register(cors, { origin: deps.env.WEB_ORIGIN });
+  void app.register(cors, {
+    origin: deps.env.WEB_ORIGIN,
+    methods: ['GET', 'HEAD', 'POST', 'DELETE'],
+  });
 
   // Liveness: the process is up. Used by Docker and hosting health checks.
   app.get('/health', async (): Promise<Liveness> => ({ status: 'ok' }));
@@ -49,6 +55,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (!healthy) void reply.code(503);
     return { status: healthy ? 'ok' : 'degraded', checks: { database, storage } };
   });
+
+  if (deps.uploads) registerUploadRoutes(app, deps.uploads);
 
   return app;
 }

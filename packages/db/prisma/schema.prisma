@@ -1,5 +1,6 @@
-// Stage 1 starter schema: just enough to prove the whole chain works.
-// The full 17-model schema from the design document replaces this in Stage 2.
+// Stage 4 schema: the part of the design that uploading needs.
+// The remaining models from the design document (albums, tags, share links, likes, downloads,
+// users) are added by the stage that needs them, each as its own migration.
 
 generator client {
   provider = "prisma-client"
@@ -10,10 +11,78 @@ datasource db {
   provider = "postgresql"
 }
 
+/// What kind of photo file this is. HEIC is added when it is supported.
+enum ImageKind {
+  RAW
+  JPEG
+}
+
+enum ImageStatus {
+  /// The browser is still sending the file.
+  UPLOADING
+  /// The original is safely in storage.
+  UPLOADED
+  /// The upload was cancelled, or the stored file did not match what was announced.
+  FAILED
+}
+
+enum ImageVersionKind {
+  ORIGINAL
+  JPEG_COPY
+  WEB_COPY
+  PREVIEW
+  THUMBNAIL
+}
+
 model Company {
-  id        String   @id @default(uuid(7))
+  id        String    @id @default(uuid(7))
   name      String
-  slug      String   @unique
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  slug      String    @unique
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  /// Soft delete. Every query for company data must filter on deletedAt: null.
+  deletedAt DateTime?
+
+  images        Image[]
+  imageVersions ImageVersion[]
+}
+
+/// One photo. The files that belong to it are ImageVersion rows.
+model Image {
+  id               String      @id @default(uuid(7))
+  companyId        String
+  company          Company     @relation(fields: [companyId], references: [id])
+  originalFilename String
+  kind             ImageKind
+  status           ImageStatus @default(UPLOADING)
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+  /// Soft delete. Every query for images must filter on deletedAt: null.
+  deletedAt        DateTime?
+
+  versions ImageVersion[]
+
+  @@index([companyId, createdAt])
+}
+
+/// One stored file of a photo. Storage keys live here and nowhere else; the database never stores URLs.
+model ImageVersion {
+  id          String           @id @default(uuid(7))
+  companyId   String
+  company     Company          @relation(fields: [companyId], references: [id])
+  imageId     String
+  image       Image            @relation(fields: [imageId], references: [id], onDelete: Cascade)
+  kind        ImageVersionKind
+  storageKey  String           @unique
+  contentType String
+  /// Size in bytes. A BigInt because storage totals reach hundreds of GB; convert before sending JSON.
+  bytes       BigInt
+  /// Filled by the worker after upload (a later stage).
+  sha256      String?
+  /// The storage provider's multipart upload id while the file is being sent; null once finished.
+  uploadId    String?
+  createdAt   DateTime         @default(now())
+
+  @@unique([imageId, kind])
+  @@index([companyId])
 }

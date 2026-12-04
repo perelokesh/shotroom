@@ -13,7 +13,7 @@ body {
 }
 
 .page {
-  max-width: 40rem;
+  max-width: 46rem;
   margin: 0 auto;
   padding: 3rem 1.25rem;
 }
@@ -41,4 +41,137 @@ h1 {
 
 .bad {
   color: var(--accent);
+}
+
+h2 {
+  margin: 2.5rem 0 0.75rem;
+  font-size: 1.25rem;
+}
+
+.muted {
+  color: #5b6269;
+}
+
+.dropzone {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  align-items: center;
+  padding: 2rem 1rem;
+  border: 2px dashed #8a9199;
+  border-radius: 0.5rem;
+  text-align: center;
+  cursor: pointer;
+}
+
+.dropzone:hover,
+.dropzone.dragging,
+.dropzone:focus-within {
+  border-color: var(--ink);
+  background: #fff;
+}
+
+.dropzone input {
+  /* Visually hidden, still reachable by keyboard and screen readers. */
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+.dropzone-title {
+  font-weight: 600;
+}
+
+.dropzone-hint {
+  color: #5b6269;
+  font-size: 0.875rem;
+}
+
+.uploads {
+  margin: 1rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.upload {
+  padding: 0.75rem 0;
+  border-bottom: 1px solid #d5d8d3;
+}
+
+.upload-head,
+.upload-foot {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.upload-name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upload-size,
+.upload-foot {
+  color: #3a4046;
+  font-size: 0.875rem;
+}
+
+.upload-foot span {
+  flex: 1;
+}
+
+.upload.failed .upload-foot span,
+.upload.rejected .upload-foot span {
+  color: var(--accent);
+}
+
+.upload.done .upload-foot span {
+  color: var(--good);
+}
+
+progress {
+  width: 100%;
+  height: 0.5rem;
+  margin: 0.5rem 0 0.25rem;
+  accent-color: var(--ink);
+}
+
+button {
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--ink);
+  border-radius: 0.25rem;
+  background: var(--ink);
+  color: #fff;
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+button.quiet {
+  background: transparent;
+  color: var(--ink);
+}
+
+button:focus-visible,
+.dropzone:focus-within {
+  outline: 3px solid #2457d6;
+  outline-offset: 2px;
+}
+
+.library {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+}
+
+.library th,
+.library td {
+  padding: 0.5rem 0.5rem 0.5rem 0;
+  border-bottom: 1px solid #d5d8d3;
+  text-align: left;
 }

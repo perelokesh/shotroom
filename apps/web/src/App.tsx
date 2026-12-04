@@ -1,5 +1,6 @@
 import { readinessSchema, type Readiness } from '@shotroom/shared';
 import { useEffect, useState } from 'react';
+import { UploadPanel } from './upload/UploadPanel';
 
 type State =
   | { kind: 'loading' }
@@ -30,24 +31,27 @@ export function App() {
   return (
     <main className="page">
       <h1>Shotroom</h1>
-      <p className="lede">Setup check. Everything below should say OK.</p>
-      {state.kind === 'loading' && <p>Checking the API…</p>}
-      {state.kind === 'error' && (
-        <p role="alert" className="bad">
-          The API is not reachable: {state.message}. Is `pnpm dev` running?
-        </p>
-      )}
-      {state.kind === 'ready' && (
-        <ul className="checks">
-          <li>
-            Database: <Status ok={state.readiness.checks.database.ok} />
-          </li>
-          <li>
-            Storage: <Status ok={state.readiness.checks.storage.ok} />
-          </li>
-        </ul>
-      )}
+      <p className="lede">Upload photos straight to storage. Originals are never changed.</p>
+      <Health state={state} />
+      <UploadPanel />
     </main>
+  );
+}
+
+function Health({ state }: { state: State }) {
+  if (state.kind === 'loading') return <p className="muted">Checking the API…</p>;
+  if (state.kind === 'error') {
+    return (
+      <p role="alert" className="bad">
+        The API is not reachable: {state.message}. Is `pnpm dev` running?
+      </p>
+    );
+  }
+  const { database, storage } = state.readiness.checks;
+  return (
+    <p className="muted">
+      Database: <Status ok={database.ok} /> · Storage: <Status ok={storage.ok} />
+    </p>
   );
 }
 

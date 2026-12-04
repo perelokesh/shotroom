@@ -1,5 +1,7 @@
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 
+export * from './multipart';
+
 export interface StorageConfig {
   endpoint: string;
   region: string;
@@ -14,6 +16,10 @@ export function createStorageClient(config: StorageConfig): S3Client {
     endpoint: config.endpoint,
     region: config.region,
     forcePathStyle: config.forcePathStyle,
+    // Only add checksums when storage requires them. Without this, signed part addresses contain a
+    // checksum of an empty body, and every browser upload is rejected with a checksum mismatch.
+    requestChecksumCalculation: 'WHEN_REQUIRED',
+    responseChecksumValidation: 'WHEN_REQUIRED',
     credentials: {
       accessKeyId: config.accessKeyId,
       secretAccessKey: config.secretAccessKey,

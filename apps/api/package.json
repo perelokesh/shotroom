@@ -8,9 +8,11 @@
     "start": "node --env-file=../../.env dist/index.mjs",
     "build": "tsdown",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "verify:upload": "tsx --env-file=../../.env scripts/verify-upload.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1181.0",
     "@fastify/cors": "^11.4.3",
     "@shotroom/config": "workspace:*",
     "@shotroom/db": "workspace:*",
