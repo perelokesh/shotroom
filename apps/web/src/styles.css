@@ -553,3 +553,19 @@ button.tile-picture {
     border-radius: 0;
   }
 }
+
+/* Desktop (a wide window and a mouse): the large drop area above the grid, as before.
+   Phones and tablets: the Add photos button instead. */
+.dropzone.desktop-only {
+  display: none;
+}
+
+@media (min-width: 64rem) and (hover: hover) and (pointer: fine) {
+  .dropzone.desktop-only {
+    display: flex;
+  }
+
+  .touch-only {
+    display: none;
+  }
+}

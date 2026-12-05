@@ -294,7 +294,7 @@ export function UploadPanel({ onSessionEnded }: { onSessionEnded: () => void }) 
 
   const empty = library !== null && tiles.length === 0;
   const addButton = (
-    <label className="add-photos">
+    <label className="add-photos touch-only">
       <input type="file" multiple accept={ACCEPT} onChange={onPick} />
       Add photos
     </label>
@@ -334,9 +334,8 @@ export function UploadPanel({ onSessionEnded }: { onSessionEnded: () => void }) 
         )}
       </div>
       {!empty && (
-        <p className="drop-hint">
-          JPEG and RAW, up to {formatBytes(UPLOAD_MAX_FILE_BYTES)} each. You can also drop files on
-          this page.
+        <p className="drop-hint touch-only">
+          JPEG and RAW, up to {formatBytes(UPLOAD_MAX_FILE_BYTES)} each.
         </p>
       )}
 
@@ -347,10 +346,20 @@ export function UploadPanel({ onSessionEnded }: { onSessionEnded: () => void }) 
       )}
       {library === null && !libraryError && <p className="muted">Loading your photos…</p>}
 
-      {empty && (
-        <label className={dragging ? 'dropzone dragging' : 'dropzone'}>
+      {/* With no photos, every screen gets the large area. Otherwise only desktops keep it (see styles.css);
+          phones and tablets use the Add photos button. */}
+      {library !== null && (
+        <label
+          className={['dropzone', dragging && 'dragging', !empty && 'desktop-only']
+            .filter(Boolean)
+            .join(' ')}
+        >
           <input type="file" multiple accept={ACCEPT} onChange={onPick} />
-          <span className="dropzone-title">No photos yet. Choose photos or drop them here.</span>
+          <span className="dropzone-title">
+            {empty
+              ? 'No photos yet. Choose photos or drop them here.'
+              : 'Choose photos or drop them here'}
+          </span>
           <span className="dropzone-hint">
             JPEG and RAW files, up to {formatBytes(UPLOAD_MAX_FILE_BYTES)} each
           </span>
