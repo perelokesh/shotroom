@@ -56,6 +56,7 @@ Open http://localhost:5173. It shows whether the database and storage are reacha
 | `pnpm verify:upload`        | Upload a test file through the API and compare     |
 | `pnpm verify:auth`          | Check login and that studios cannot see each other |
 | `pnpm verify:processing`    | Upload test photos and check previews and hashes   |
+| `pnpm verify:delete`        | Check that deleting photos works, per studio only  |
 
 ## Local services
 

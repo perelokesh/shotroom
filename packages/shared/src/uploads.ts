@@ -101,6 +101,21 @@ export type ImageSummary = z.infer<typeof imageSummarySchema>;
 export const imageListResponseSchema = z.object({ items: z.array(imageSummarySchema) });
 export type ImageListResponse = z.infer<typeof imageListResponseSchema>;
 
+/** The most photos one delete request may name. The web app sends larger selections in steps. */
+export const DELETE_IMAGES_MAX = 500;
+
+/**
+ * Removes photos from the studio's library. Photos still uploading are left alone (cancel them
+ * instead). Ids the studio does not own are ignored, so the answer never tells whether they exist.
+ */
+export const deleteImagesRequestSchema = z.object({
+  imageIds: z.array(z.string().uuid()).min(1).max(DELETE_IMAGES_MAX),
+});
+export type DeleteImagesRequest = z.infer<typeof deleteImagesRequestSchema>;
+
+export const deleteImagesResponseSchema = z.object({ deleted: z.number().int().nonnegative() });
+export type DeleteImagesResponse = z.infer<typeof deleteImagesResponseSchema>;
+
 export const signPartResponseSchema = z.object({ url: z.string().url() });
 export type SignPartResponse = z.infer<typeof signPartResponseSchema>;
 

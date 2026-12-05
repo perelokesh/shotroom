@@ -4,10 +4,12 @@ import {
   UPLOAD_PART_SIZE,
   completeUploadRequestSchema,
   createUploadRequestSchema,
+  deleteImagesRequestSchema,
   partCountForSize,
   uploadExtension,
   uploadKindFromFilename,
   type CreateUploadResponse,
+  type DeleteImagesResponse,
   type ImageListResponse,
   type ImageSummary,
   type ListPartsResponse,
@@ -197,6 +199,19 @@ export function registerUploadRoutes(app: FastifyInstance, deps: UploadDeps, gua
     const rows = await repo.list(companyId);
     return { items: await Promise.all(rows.map((row) => toSummary(row, storage))) };
   });
+
+  // A POST, not a DELETE with a body: some proxies drop the body of a DELETE.
+  app.post(
+    '/images/delete',
+    async (request, reply): Promise<DeleteImagesResponse | FastifyReply> => {
+      const companyId = await guard(request, reply);
+      if (!companyId) return reply;
+      const parsed = deleteImagesRequestSchema.safeParse(request.body);
+      if (!parsed.success) return fail(reply, 400, 'Choose between 1 and 500 photos to delete.');
+      const imageIds = [...new Set(parsed.data.imageIds)];
+      return { deleted: await repo.deleteImages(companyId, imageIds) };
+    },
+  );
 }
 
 /** What the browser sees of one photo: its state, and temporary addresses for the two copies. */

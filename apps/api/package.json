@@ -11,7 +11,8 @@
     "test": "vitest run",
     "verify:upload": "tsx --env-file=../../.env scripts/verify-upload.ts",
     "verify:auth": "tsx --env-file=../../.env scripts/verify-auth.ts",
-    "verify:processing": "tsx --env-file=../../.env scripts/verify-processing.ts"
+    "verify:processing": "tsx --env-file=../../.env scripts/verify-processing.ts",
+    "verify:delete": "tsx --env-file=../../.env scripts/verify-delete.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1181.0",

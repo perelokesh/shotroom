@@ -1,12 +1,20 @@
 import type { ImageSummary } from '@shotroom/shared';
 import { describe, expect, it } from 'vitest';
 import {
+  countGroups,
   formatDimensions,
   formatTakenAt,
+  inChunks,
+  isSelectable,
   keepAddresses,
+  mergeTiles,
   needsPolling,
+  tileGroup,
   tileMessage,
+  uploadMessage,
+  uploadTotals,
   type KnownAddresses,
+  type LocalUpload,
 } from './photos';
 
 function photo(changes: Partial<ImageSummary> = {}): ImageSummary {
@@ -104,5 +112,113 @@ describe('tileMessage', () => {
     );
     expect(tileMessage(photo({ previewState: 'PENDING' }))).toBe('Preparing preview…');
     expect(tileMessage(photo({ previewState: 'UNAVAILABLE' }))).toBe('No preview');
+  });
+});
+
+function upload(changes: Partial<LocalUpload> = {}): LocalUpload {
+  return {
+    id: 1,
+    name: 'a.jpg',
+    bytes: 1000,
+    kind: 'JPEG',
+    status: 'uploading',
+    loaded: 0,
+    ...changes,
+  };
+}
+
+describe('mergeTiles', () => {
+  it("puts this page's uploads first, then the library", () => {
+    const tiles = mergeTiles([upload({ imageId: 'new' })], [photo({ id: 'old' })]);
+    expect(tiles.map((tile) => tile.type)).toEqual(['upload', 'photo']);
+  });
+
+  it('shows a photo that is still uploading here only once, as the upload', () => {
+    const tiles = mergeTiles(
+      [upload({ imageId: 'a' })],
+      [photo({ id: 'a', status: 'UPLOADING', previewState: 'PENDING' })],
+    );
+    expect(tiles).toHaveLength(1);
+    expect(tiles[0]?.type).toBe('upload');
+  });
+
+  it('turns a finished upload into its photo once the library lists it', () => {
+    const done = upload({ status: 'done', imageId: 'a', loaded: 1000 });
+    expect(mergeTiles([done], [])[0]?.type).toBe('upload');
+    const tiles = mergeTiles([done], [photo({ id: 'a' })]);
+    expect(tiles).toHaveLength(1);
+    expect(tiles[0]?.type).toBe('photo');
+  });
+});
+
+describe('tileGroup and countGroups', () => {
+  it('sorts every tile into ready, in progress or needs attention', () => {
+    const tiles = mergeTiles(
+      [upload({ id: 1 }), upload({ id: 2, status: 'failed' })],
+      [
+        photo({ id: 'ready' }),
+        photo({ id: 'pending', previewState: 'PENDING' }),
+        photo({ id: 'no-preview', previewState: 'UNAVAILABLE' }),
+        photo({ id: 'failed', status: 'FAILED', previewState: 'UNAVAILABLE' }),
+      ],
+    );
+    expect(tiles.map(tileGroup)).toEqual([
+      'processing',
+      'attention',
+      'ready',
+      'processing',
+      'attention',
+      'attention',
+    ]);
+    expect(countGroups(tiles)).toEqual({ all: 6, ready: 1, processing: 2, attention: 3 });
+  });
+});
+
+describe('isSelectable', () => {
+  it('allows finished photos only', () => {
+    const [uploading, ready, unfinished] = mergeTiles(
+      [upload()],
+      [photo({ id: 'r' }), photo({ id: 'u', status: 'UPLOADING', previewState: 'PENDING' })],
+    );
+    expect([uploading, ready, unfinished].map((tile) => tile && isSelectable(tile))).toEqual([
+      false,
+      true,
+      false,
+    ]);
+  });
+});
+
+describe('uploadTotals', () => {
+  it('counts files by state and progress by bytes', () => {
+    expect(
+      uploadTotals([
+        upload({ id: 1, status: 'done', bytes: 3000, loaded: 0 }),
+        upload({ id: 2, status: 'uploading', bytes: 1000, loaded: 500 }),
+        upload({ id: 3, status: 'failed', bytes: 1000, loaded: 200 }),
+        upload({ id: 4, status: 'waiting', bytes: 5000 }),
+      ]),
+    ).toEqual({ total: 4, done: 1, failed: 1, active: 2, percent: 37 });
+  });
+
+  it('is empty without uploads', () => {
+    expect(uploadTotals([])).toEqual({ total: 0, done: 0, failed: 0, active: 0, percent: 0 });
+  });
+});
+
+describe('uploadMessage', () => {
+  it('says where each upload stands', () => {
+    expect(uploadMessage(upload({ status: 'waiting' }))).toBe('Waiting…');
+    expect(uploadMessage(upload({ loaded: 420 }))).toBe('Uploading… 42%');
+    expect(uploadMessage(upload({ status: 'done' }))).toBe('Preparing preview…');
+    expect(uploadMessage(upload({ status: 'failed', message: 'Storage refused.' }))).toBe(
+      'Storage refused.',
+    );
+  });
+});
+
+describe('inChunks', () => {
+  it('splits a list into pieces', () => {
+    expect(inChunks([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
+    expect(inChunks([], 2)).toEqual([]);
   });
 });

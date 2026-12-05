@@ -1,4 +1,4 @@
-import type { ImageSummary } from '@shotroom/shared';
+import type { ImageSummary, UploadImageKind } from '@shotroom/shared';
 
 /** True while the worker still owes a preview to at least one uploaded photo. */
 export function needsPolling(photos: readonly ImageSummary[]): boolean {
@@ -68,4 +68,114 @@ export function tileMessage(photo: ImageSummary): string | null {
   if (photo.status === 'FAILED') return 'Upload failed';
   if (photo.previewState === 'PENDING') return 'Preparing preview…';
   return 'No preview';
+}
+
+/** A file this page is sending right now, or has just sent. Rows of the database come later. */
+export interface LocalUpload {
+  id: number;
+  name: string;
+  bytes: number;
+  kind: UploadImageKind | null;
+  status: 'waiting' | 'uploading' | 'done' | 'failed';
+  /** Bytes already sent. */
+  loaded: number;
+  /** Known once the API has created the upload. */
+  imageId?: string;
+  message?: string;
+}
+
+/** One square in the grid: a file being uploaded from this page, or a photo of the library. */
+export type Tile =
+  | { type: 'upload'; key: string; upload: LocalUpload }
+  | { type: 'photo'; key: string; photo: ImageSummary };
+
+/**
+ * Puts this page's uploads first, then the library. A photo that is still being uploaded here is
+ * shown once, as the upload. A finished upload turns into its photo as soon as the list has it.
+ */
+export function mergeTiles(
+  uploads: readonly LocalUpload[],
+  photos: readonly ImageSummary[],
+): Tile[] {
+  const listed = new Set(photos.map((photo) => photo.id));
+  const shownAsUpload = new Set<string>();
+  const tiles: Tile[] = [];
+  for (const upload of uploads) {
+    if (upload.status === 'done' && upload.imageId && listed.has(upload.imageId)) continue;
+    if (upload.imageId) shownAsUpload.add(upload.imageId);
+    tiles.push({ type: 'upload', key: `upload-${upload.id}`, upload });
+  }
+  for (const photo of photos) {
+    if (!shownAsUpload.has(photo.id)) tiles.push({ type: 'photo', key: photo.id, photo });
+  }
+  return tiles;
+}
+
+export type TileGroup = 'ready' | 'processing' | 'attention';
+
+/** Ready to look at, still on its way, or needs the studio to do something. */
+export function tileGroup(tile: Tile): TileGroup {
+  if (tile.type === 'upload') return tile.upload.status === 'failed' ? 'attention' : 'processing';
+  const { photo } = tile;
+  if (photo.status === 'FAILED' || photo.previewState === 'UNAVAILABLE') return 'attention';
+  if (photo.status === 'UPLOADING' || photo.previewState === 'PENDING') return 'processing';
+  return 'ready';
+}
+
+export function countGroups(tiles: readonly Tile[]): Record<TileGroup | 'all', number> {
+  const counts = { all: tiles.length, ready: 0, processing: 0, attention: 0 };
+  for (const tile of tiles) counts[tileGroup(tile)]++;
+  return counts;
+}
+
+/** Only finished photos can be selected. A file still uploading is cancelled from its own tile. */
+export function isSelectable(tile: Tile): tile is Extract<Tile, { type: 'photo' }> {
+  return tile.type === 'photo' && tile.photo.status !== 'UPLOADING';
+}
+
+export interface UploadTotals {
+  total: number;
+  done: number;
+  failed: number;
+  /** Waiting or uploading. */
+  active: number;
+  /** 0 to 100, by bytes, over every file of this batch. */
+  percent: number;
+}
+
+export function uploadTotals(uploads: readonly LocalUpload[]): UploadTotals {
+  let bytes = 0;
+  let sent = 0;
+  const totals = { total: uploads.length, done: 0, failed: 0, active: 0, percent: 0 };
+  for (const upload of uploads) {
+    bytes += upload.bytes;
+    sent += upload.status === 'done' ? upload.bytes : Math.min(upload.loaded, upload.bytes);
+    if (upload.status === 'done') totals.done++;
+    else if (upload.status === 'failed') totals.failed++;
+    else totals.active++;
+  }
+  totals.percent = bytes > 0 ? Math.floor((sent / bytes) * 100) : 0;
+  return totals;
+}
+
+/** What an upload's tile says. */
+export function uploadMessage(upload: LocalUpload): string {
+  switch (upload.status) {
+    case 'waiting':
+      return 'Waiting…';
+    case 'uploading':
+      return `Uploading… ${upload.bytes > 0 ? Math.floor((upload.loaded / upload.bytes) * 100) : 0}%`;
+    case 'done':
+      return 'Preparing preview…';
+    case 'failed':
+      return upload.message ?? 'The upload failed.';
+  }
+}
+
+/** Splits a long list into pieces of at most `size`. */
+export function inChunks<T>(items: readonly T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let start = 0; start < items.length; start += size)
+    chunks.push(items.slice(start, start + size));
+  return chunks;
 }
