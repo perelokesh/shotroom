@@ -52,6 +52,11 @@ export interface ImageRepo {
   /** Moves the image to a final status and forgets the provider's upload id. */
   finishUpload(imageId: string, status: 'UPLOADED' | 'FAILED'): Promise<void>;
   list(companyId: string): Promise<ImageRow[]>;
+  /**
+   * Hides finished photos (uploaded or failed) of one studio from now on, by setting `deletedAt`.
+   * The files stay in storage. Returns how many photos were deleted.
+   */
+  deleteImages(companyId: string, imageIds: string[]): Promise<number>;
 }
 
 export function createPrismaImageRepo(prisma: PrismaClient): ImageRepo {
@@ -132,6 +137,19 @@ export function createPrismaImageRepo(prisma: PrismaClient): ImageRepo {
           previewKey: version('PREVIEW')?.storageKey ?? null,
         };
       });
+    },
+
+    async deleteImages(companyId, imageIds) {
+      const result = await prisma.image.updateMany({
+        where: {
+          id: { in: imageIds },
+          companyId,
+          deletedAt: null,
+          status: { in: ['UPLOADED', 'FAILED'] },
+        },
+        data: { deletedAt: new Date() },
+      });
+      return result.count;
     },
   };
 }

@@ -14,7 +14,12 @@ const ok = async () => {};
 function memoryRepo() {
   const images = new Map<
     string,
-    UploadRecord & { filename: string; createdAt: Date; worker: Partial<ImageRow> }
+    UploadRecord & {
+      filename: string;
+      createdAt: Date;
+      deleted: boolean;
+      worker: Partial<ImageRow>;
+    }
   >();
   const repo: ImageRepo = {
     createImage: async ({ companyId, originalFilename, kind }) => {
@@ -29,6 +34,7 @@ function memoryRepo() {
         bytes: 0,
         filename: originalFilename,
         createdAt: new Date(),
+        deleted: false,
         worker: {},
       });
       return imageId;
@@ -39,14 +45,14 @@ function memoryRepo() {
     },
     findUpload: async (companyId, imageId) => {
       const image = images.get(imageId);
-      return image && image.companyId === companyId ? image : null;
+      return image && image.companyId === companyId && !image.deleted ? image : null;
     },
     finishUpload: async (imageId, status) => {
       Object.assign(images.get(imageId)!, { status, uploadId: null });
     },
     list: async (companyId): Promise<ImageRow[]> =>
       [...images.values()]
-        .filter((image) => image.companyId === companyId)
+        .filter((image) => image.companyId === companyId && !image.deleted)
         .map((image) => ({
           id: image.imageId,
           originalFilename: image.filename,
@@ -64,6 +70,17 @@ function memoryRepo() {
           previewKey: null,
           ...image.worker,
         })),
+    deleteImages: async (companyId, imageIds) => {
+      let count = 0;
+      for (const id of imageIds) {
+        const image = images.get(id);
+        if (!image || image.companyId !== companyId || image.deleted) continue;
+        if (image.status === 'UPLOADING') continue;
+        image.deleted = true;
+        count++;
+      }
+      return count;
+    },
   };
   return { repo, images };
 }
@@ -450,6 +467,74 @@ describe('GET /images: preview state and addresses', () => {
   it('never signs an address when only one of the two copies exists', async () => {
     const item = await listed({ thumbnailKey: 'c/x/i/1/thumbnail.jpg' });
     expect(item).toMatchObject({ thumbnailUrl: null, previewUrl: null });
+  });
+});
+
+describe('POST /images/delete', () => {
+  async function uploaded(name = 'a.jpg') {
+    const { body } = await start(name, 1000);
+    await send({
+      method: 'POST',
+      url: `/uploads/${body.imageId}/complete`,
+      payload: { parts: [{ partNumber: 1, etag: '"a"' }] },
+    });
+    return body.imageId;
+  }
+  const remove = (imageIds: unknown, user: string | null = 'alice') =>
+    send({ method: 'POST', url: '/images/delete', payload: { imageIds } }, user);
+
+  it('removes finished photos from the list and says how many', async () => {
+    setup();
+    const first = await uploaded('a.jpg');
+    await uploaded('b.jpg');
+    const response = await remove([first]);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ deleted: 1 });
+    const list = await send({ method: 'GET', url: '/images' });
+    expect(
+      list.json().items.map((item: { originalFilename: string }) => item.originalFilename),
+    ).toEqual(['b.jpg']);
+  });
+
+  it('counts a photo once, even when it is named twice or deleted again', async () => {
+    setup();
+    const id = await uploaded();
+    expect((await remove([id, id])).json()).toEqual({ deleted: 1 });
+    expect((await remove([id])).json()).toEqual({ deleted: 0 });
+  });
+
+  it('leaves photos that are still uploading alone', async () => {
+    setup();
+    const { body } = await start();
+    expect((await remove([body.imageId])).json()).toEqual({ deleted: 0 });
+    expect((await send({ method: 'GET', url: '/images' })).json().items).toHaveLength(1);
+  });
+
+  it('deletes a cancelled upload', async () => {
+    setup();
+    const { body } = await start();
+    await send({ method: 'DELETE', url: `/uploads/${body.imageId}` });
+    expect((await remove([body.imageId])).json()).toEqual({ deleted: 1 });
+  });
+
+  it("never deletes another studio's photo, and does not say it exists", async () => {
+    setup();
+    const id = await uploaded();
+    expect((await remove([id], 'bob')).json()).toEqual({ deleted: 0 });
+    expect((await send({ method: 'GET', url: '/images' })).json().items).toHaveLength(1);
+  });
+
+  it('refuses an empty list, an id that is not a uuid, and too many ids', async () => {
+    setup();
+    expect((await remove([])).statusCode).toBe(400);
+    expect((await remove(['not-an-id'])).statusCode).toBe(400);
+    const many = Array.from({ length: 501 }, () => randomUUID());
+    expect((await remove(many)).statusCode).toBe(400);
+  });
+
+  it('needs a login', async () => {
+    setup();
+    expect((await remove([randomUUID()], null)).statusCode).toBe(401);
   });
 });
 
