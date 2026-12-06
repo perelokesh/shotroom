@@ -1,4 +1,4 @@
-import type { ImageSummary } from '@shotroom/shared';
+import type { LibraryPhoto } from '@shotroom/shared';
 import { describe, expect, it } from 'vitest';
 import {
   countGroups,
@@ -8,7 +8,9 @@ import {
   isSelectable,
   keepAddresses,
   mergeTiles,
-  needsPolling,
+  pendingIds,
+  replacePhotos,
+  withFreshFirstPage,
   tileGroup,
   tileMessage,
   uploadMessage,
@@ -17,7 +19,7 @@ import {
   type LocalUpload,
 } from './photos';
 
-function photo(changes: Partial<ImageSummary> = {}): ImageSummary {
+function photo(changes: Partial<LibraryPhoto> = {}): LibraryPhoto {
   return {
     id: 'a',
     originalFilename: 'a.jpg',
@@ -25,6 +27,7 @@ function photo(changes: Partial<ImageSummary> = {}): ImageSummary {
     status: 'UPLOADED',
     bytes: 1000,
     createdAt: '2024-03-09T10:00:00.000Z',
+    deletedAt: null,
     previewState: 'READY',
     width: 6000,
     height: 4000,
@@ -33,17 +36,52 @@ function photo(changes: Partial<ImageSummary> = {}): ImageSummary {
     thumbnailUrl: 'http://s/t?sig=1',
     previewUrl: 'http://s/p?sig=1',
     problem: null,
+    duplicateOf: null,
+    tags: [],
     ...changes,
   };
 }
 
-describe('needsPolling', () => {
-  it('is true only while an uploaded photo waits for its preview', () => {
-    expect(needsPolling([photo({ previewState: 'PENDING' })])).toBe(true);
-    expect(needsPolling([photo(), photo({ previewState: 'UNAVAILABLE' })])).toBe(false);
-    expect(needsPolling([photo({ status: 'UPLOADING', previewState: 'PENDING' })])).toBe(false);
-    expect(needsPolling([photo({ status: 'FAILED', previewState: 'UNAVAILABLE' })])).toBe(false);
-    expect(needsPolling([])).toBe(false);
+describe('pendingIds', () => {
+  it('names only uploaded photos that wait for their preview', () => {
+    expect(
+      pendingIds([
+        photo({ id: 'wait', previewState: 'PENDING' }),
+        photo({ id: 'ready' }),
+        photo({ id: 'sending', status: 'UPLOADING', previewState: 'PENDING' }),
+        photo({ id: 'failed', status: 'FAILED', previewState: 'UNAVAILABLE' }),
+      ]),
+    ).toEqual(['wait']);
+  });
+});
+
+describe('withFreshFirstPage', () => {
+  const at = (id: string, minute: number) =>
+    photo({ id, createdAt: `2026-12-06T10:${String(minute).padStart(2, '0')}:00.000Z` });
+
+  it('puts new photos on top and keeps the older pages already loaded', () => {
+    const loaded = { items: [at('c', 3), at('b', 2), at('a', 1)], nextCursor: 'after-a' };
+    const fresh = { items: [at('d', 4), at('c', 3)], nextCursor: 'after-c' };
+    const merged = withFreshFirstPage(fresh, loaded);
+    expect(merged.items.map((item) => item.id)).toEqual(['d', 'c', 'b', 'a']);
+    expect(merged.nextCursor).toBe('after-a');
+  });
+
+  it('drops a photo that left the first page range (deleted, or moved to another filter)', () => {
+    const loaded = { items: [at('c', 3), at('b', 2)], nextCursor: null };
+    const fresh = { items: [at('c', 3)], nextCursor: null };
+    expect(withFreshFirstPage(fresh, loaded).items.map((item) => item.id)).toEqual(['c']);
+  });
+});
+
+describe('replacePhotos', () => {
+  it('swaps in the newer copy of a photo and keeps the order', () => {
+    const updated = photo({ id: 'b', previewState: 'READY', thumbnailUrl: 'new' });
+    const result = replacePhotos(
+      [photo({ id: 'a' }), photo({ id: 'b', previewState: 'PENDING' })],
+      [updated],
+    );
+    expect(result.map((item) => item.thumbnailUrl)).toEqual(['http://s/t?sig=1', 'new']);
   });
 });
 
@@ -63,13 +101,6 @@ describe('keepAddresses', () => {
     keepAddresses([photo()], known, 0);
     const [later] = keepAddresses([fresh()], known, 31 * 60 * 1000);
     expect(later?.thumbnailUrl).toBe('http://s/t?sig=2');
-  });
-
-  it('forgets photos that are no longer listed', () => {
-    const known = new Map<string, KnownAddresses>();
-    keepAddresses([photo()], known, 0);
-    keepAddresses([], known, 1);
-    expect(known.size).toBe(0);
   });
 
   it('leaves photos without pictures alone', () => {
@@ -106,7 +137,9 @@ describe('tileMessage', () => {
   });
 
   it('explains every other state in plain words', () => {
-    expect(tileMessage(photo({ status: 'UPLOADING', previewState: 'PENDING' }))).toBe('Uploading…');
+    expect(tileMessage(photo({ status: 'UPLOADING', previewState: 'PENDING' }))).toBe(
+      'Not finished. Add the same file to continue',
+    );
     expect(tileMessage(photo({ status: 'FAILED', previewState: 'UNAVAILABLE' }))).toBe(
       'Upload failed',
     );
@@ -175,7 +208,7 @@ describe('tileGroup and countGroups', () => {
 });
 
 describe('isSelectable', () => {
-  it('allows finished photos only', () => {
+  it("allows every library photo, including an unfinished upload, but not this page's uploads", () => {
     const [uploading, ready, unfinished] = mergeTiles(
       [upload()],
       [photo({ id: 'r' }), photo({ id: 'u', status: 'UPLOADING', previewState: 'PENDING' })],
@@ -183,7 +216,7 @@ describe('isSelectable', () => {
     expect([uploading, ready, unfinished].map((tile) => tile && isSelectable(tile))).toEqual([
       false,
       true,
-      false,
+      true,
     ]);
   });
 });

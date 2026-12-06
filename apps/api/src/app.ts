@@ -1,8 +1,22 @@
 import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
+import rateLimit from '@fastify/rate-limit';
 import type { Env } from '@shotroom/config';
 import type { Liveness, Readiness } from '@shotroom/shared';
-import Fastify, { type FastifyInstance } from 'fastify';
-import { createStudioGuard, registerAccountRoutes, type AccountDeps } from './accounts';
+import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
+import {
+  createMemberGuard,
+  ownerOnly,
+  createStudioGuard,
+  registerAccountRoutes,
+  type AccountDeps,
+} from './accounts';
+import {
+  registerPublicShareRoutes,
+  registerStudioShareRoutes,
+  type ShareDeps,
+} from './share-routes';
+import { fail } from './http';
 import { registerUploadRoutes, type UploadDeps } from './uploads';
 
 export interface AppDeps {
@@ -14,6 +28,8 @@ export interface AppDeps {
   accounts?: AccountDeps;
   /** Upload routes. They need `accounts` too, because every upload belongs to a signed-in studio. */
   uploads?: UploadDeps;
+  /** Share links (studio routes need `accounts`) and the public client gallery. */
+  shares?: ShareDeps;
 }
 
 const CHECK_TIMEOUT_MS = 2000;
@@ -32,12 +48,40 @@ async function runCheck(check: () => Promise<void>): Promise<{ ok: boolean; erro
   }
 }
 
+/** "/public/shares/AaJI…/photos/1/download" becomes "/public/shares/[token]/photos/1/download". */
+export function redactShareTokens(url: string): string {
+  return url.replace(/^\/public\/shares\/[^/?#]+/, '/public/shares/[token]');
+}
+
 export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({
     logger:
       deps.env.NODE_ENV === 'test'
         ? false
-        : { level: deps.env.NODE_ENV === 'production' ? 'info' : 'debug' },
+        : {
+            level: deps.env.NODE_ENV === 'production' ? 'info' : 'debug',
+            // A gallery address is a key. It never goes into a log.
+            serializers: {
+              req: (request: { method: string; url: string }) => ({
+                method: request.method,
+                url: redactShareTokens(request.url),
+              }),
+            },
+          },
+  });
+
+  // A browser names the page a request comes from. A change (POST, DELETE) sent from another site's
+  // page is refused, even though the cookie would ride along: a second guard next to SameSite
+  // cookies. Requests with no Origin (scripts, curl) are not from a browser page and pass.
+  // Better Auth checks its own routes.
+  app.addHook('onRequest', async (request, reply) => {
+    if (request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS')
+      return;
+    if (request.url.startsWith('/auth/')) return;
+    const origin = request.headers.origin;
+    if (origin !== undefined && origin !== deps.env.WEB_ORIGIN) {
+      return fail(reply, 403, 'This request came from another site and was refused.');
+    }
   });
 
   void app.register(cors, {
@@ -45,6 +89,28 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     methods: ['GET', 'HEAD', 'POST', 'DELETE'],
     credentials: true,
   });
+
+  // Standard protective headers. The API only answers JSON, so nothing may be loaded or framed.
+  void app.register(helmet, {
+    contentSecurityPolicy: { directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] } },
+  });
+  // Limits are set per route (the client gallery), not on every request.
+  void app.register(rateLimit, { global: false });
+
+  // Anything a route did not expect: the details go to the log, never to the browser, because they can
+  // name tables, storage addresses or internal hosts.
+  app.setErrorHandler((error: FastifyError, request, reply) => {
+    const status = error.statusCode ?? 500;
+    if (status >= 500) {
+      request.log.error({ err: error }, 'request failed');
+      return reply.code(500).send({ error: 'Something went wrong on our side. Try again.' });
+    }
+    // 4xx from Fastify itself: a body that is not JSON, or one that is too large.
+    const message =
+      status === 413 ? 'That request is too large.' : 'That request could not be read.';
+    return reply.code(status).send({ error: message });
+  });
+  app.setNotFoundHandler((_request, reply) => reply.code(404).send({ error: 'Not found.' }));
 
   // Liveness: the process is up. Used by Docker and hosting health checks.
   app.get('/health', async (): Promise<Liveness> => ({ status: 'ok' }));
@@ -57,13 +123,36 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     ]);
     const healthy = database.ok && storage.ok;
     if (!healthy) void reply.code(503);
-    return { status: healthy ? 'ok' : 'degraded', checks: { database, storage } };
+    // The reason helps on a developer's computer. Elsewhere it would tell strangers about our setup.
+    const shown = (check: { ok: boolean; error?: string }) =>
+      deps.env.NODE_ENV === 'production' ? { ok: check.ok } : check;
+    return {
+      status: healthy ? 'ok' : 'degraded',
+      checks: { database: shown(database), storage: shown(storage) },
+    };
   });
 
   if (deps.accounts) registerAccountRoutes(app, deps.accounts);
   if (deps.uploads) {
     if (!deps.accounts) throw new Error('Upload routes need login: pass `accounts` as well.');
-    registerUploadRoutes(app, deps.uploads, createStudioGuard(deps.accounts));
+    registerUploadRoutes(
+      app,
+      deps.uploads,
+      createStudioGuard(deps.accounts),
+      createStudioGuard(deps.accounts, { ownerOnly: true }),
+    );
+  }
+  if (deps.shares) {
+    if (!deps.accounts) throw new Error('Share routes need login: pass `accounts` as well.');
+    registerStudioShareRoutes(
+      app,
+      deps.shares,
+      createMemberGuard(deps.accounts),
+      ownerOnly(createMemberGuard(deps.accounts)),
+    );
+    const shares = deps.shares;
+    // In its own scope, so the rate limit plugin (registered above) is ready before these routes.
+    void app.register(async (scope) => registerPublicShareRoutes(scope, shares));
   }
 
   return app;

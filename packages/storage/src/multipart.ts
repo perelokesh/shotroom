@@ -6,6 +6,7 @@ import {
   HeadObjectCommand,
   ListPartsCommand,
   PutBucketCorsCommand,
+  PutBucketLifecycleConfigurationCommand,
   UploadPartCommand,
   type S3Client,
 } from '@aws-sdk/client-s3';
@@ -25,8 +26,12 @@ export interface PartInfo {
 export interface UploadStorage {
   /** Starts a multipart upload and returns the provider's upload id. */
   create(key: string, contentType: string): Promise<string>;
-  /** A temporary address the browser sends one part to. */
-  signPart(key: string, uploadId: string, partNumber: number): Promise<string>;
+  /**
+   * A temporary address the browser sends one part to. The part's MD5 is signed into it: the browser
+   * must send it as Content-MD5, and storage refuses the part (BadDigest) when the bytes that
+   * arrive do not match, so a part damaged on the way is never stored.
+   */
+  signPart(key: string, uploadId: string, partNumber: number, md5: string): Promise<string>;
   /** The parts already stored, so an interrupted upload can continue. */
   listParts(key: string, uploadId: string): Promise<PartInfo[]>;
   /** Joins the parts into the final file. */
@@ -39,8 +44,11 @@ export interface UploadStorage {
   abort(key: string, uploadId: string): Promise<void>;
   /** Size of the stored file in bytes, or null when it does not exist. */
   size(key: string): Promise<number | null>;
-  /** A temporary address the browser can show or download a stored file from. */
-  signDownload(key: string): Promise<string>;
+  /**
+   * A temporary address the browser can show or download a stored file from. With `saveAs`, the
+   * browser saves the file under that name instead of showing it.
+   */
+  signDownload(key: string, options?: { saveAs?: string }): Promise<string>;
 }
 
 export interface UploadStorageOptions {
@@ -66,7 +74,7 @@ export function createUploadStorage(options: UploadStorageOptions): UploadStorag
       return result.UploadId;
     },
 
-    signPart(key, uploadId, partNumber) {
+    signPart(key, uploadId, partNumber, md5) {
       return getSignedUrl(
         signingClient,
         new UploadPartCommand({
@@ -74,8 +82,9 @@ export function createUploadStorage(options: UploadStorageOptions): UploadStorag
           Key: key,
           UploadId: uploadId,
           PartNumber: partNumber,
+          ContentMD5: md5,
         }),
-        { expiresIn },
+        { expiresIn, signableHeaders: new Set(['content-md5']) },
       );
     },
 
@@ -122,10 +131,17 @@ export function createUploadStorage(options: UploadStorageOptions): UploadStorag
       );
     },
 
-    signDownload(key) {
-      return getSignedUrl(signingClient, new GetObjectCommand({ Bucket: bucket, Key: key }), {
-        expiresIn,
-      });
+    signDownload(key, downloadOptions) {
+      const saveAs = downloadOptions?.saveAs;
+      return getSignedUrl(
+        signingClient,
+        new GetObjectCommand({
+          Bucket: bucket,
+          Key: key,
+          ...(saveAs ? { ResponseContentDisposition: attachment(saveAs) } : {}),
+        }),
+        { expiresIn },
+      );
     },
 
     async size(key) {
@@ -168,4 +184,41 @@ export async function ensureBucketCors(
       },
     }),
   );
+}
+
+/** Unfinished uploads older than this are thrown away by storage itself. */
+export const ABORT_UNFINISHED_UPLOADS_AFTER_DAYS = 2;
+
+/**
+ * The safety net under the worker's own clean-up: storage throws away the parts of any upload nobody
+ * finished within a couple of days, even when the worker could not.
+ * This call replaces every lifecycle rule of the bucket, so new rules belong in this list too.
+ */
+export async function ensureBucketLifecycle(client: S3Client, bucket: string): Promise<void> {
+  await client.send(
+    new PutBucketLifecycleConfigurationCommand({
+      Bucket: bucket,
+      LifecycleConfiguration: {
+        Rules: [
+          {
+            ID: 'abort-unfinished-uploads',
+            Status: 'Enabled',
+            Filter: { Prefix: '' },
+            AbortIncompleteMultipartUpload: {
+              DaysAfterInitiation: ABORT_UNFINISHED_UPLOADS_AFTER_DAYS,
+            },
+          },
+        ],
+      },
+    }),
+  );
+}
+
+/**
+ * A Content-Disposition header that saves the file under its name. The plain `filename` is an ASCII
+ * stand-in for old browsers; `filename*` carries the real name, accents and all.
+ */
+export function attachment(filename: string): string {
+  const ascii = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
 }

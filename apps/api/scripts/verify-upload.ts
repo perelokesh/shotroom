@@ -13,6 +13,7 @@ import { loadEnv } from '@shotroom/config';
 import { createPrismaClient } from '@shotroom/db';
 import { createStorageClient } from '@shotroom/storage';
 import { signUpWithStudio } from './signed-in-client';
+import { md5 } from './upload-small';
 
 const env = loadEnv();
 const api = `http://localhost:${env.API_PORT}`;
@@ -38,7 +39,7 @@ async function json<T>(response: Response): Promise<T> {
 let path = process.argv[2];
 let temporary = false;
 if (!path) {
-  path = join(tmpdir(), `shootroom-verify-${Date.now()}.arw`);
+  path = join(tmpdir(), `shotroom-verify-${Date.now()}.arw`);
   await writeFile(path, randomBytes(70 * 1024 * 1024));
   temporary = true;
 }
@@ -74,10 +75,28 @@ try {
     const length = Math.min(plan.partSize, size - start);
     const buffer = Buffer.alloc(length);
     await handle.read(buffer, 0, length, start);
+    const checksum = md5(buffer);
     const { url } = await json<{ url: string }>(
-      await me.call(`/uploads/${plan.imageId}/parts/${partNumber}/url`),
+      await me.call(
+        `/uploads/${plan.imageId}/parts/${partNumber}/url?md5=${encodeURIComponent(checksum)}`,
+      ),
     );
-    const response = await fetch(url, { method: 'PUT', body: buffer });
+    if (partNumber === 1) {
+      // A part damaged on the way (here: one byte changed) must be refused by storage itself.
+      const damaged = Buffer.from(buffer);
+      damaged[0] = damaged[0]! ^ 0xff;
+      const refused = await fetch(url, {
+        method: 'PUT',
+        body: damaged,
+        headers: { 'content-md5': checksum },
+      });
+      step(refused.status === 400, 'storage refuses a damaged part (its checksum does not match)');
+    }
+    const response = await fetch(url, {
+      method: 'PUT',
+      body: buffer,
+      headers: { 'content-md5': checksum },
+    });
     const etag = response.headers.get('etag');
     if (!response.ok || !etag) throw new Error(`part ${partNumber} failed: ${response.status}`);
     etags.set(partNumber, etag);

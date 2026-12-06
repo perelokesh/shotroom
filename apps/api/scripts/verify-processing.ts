@@ -44,7 +44,7 @@ async function inspect(url: string | null) {
   };
 }
 
-const folder = await mkdtemp(join(tmpdir(), 'shootroom-verify-processing-'));
+const folder = await mkdtemp(join(tmpdir(), 'shotroom-verify-processing-'));
 const maker = createTestPhotoMaker();
 
 try {

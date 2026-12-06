@@ -17,8 +17,12 @@ describe('uploadKindFromFilename', () => {
     expect(uploadKindFromFilename('IMG_9999.cr3')).toBe('RAW');
   });
 
-  it('does not accept HEIC yet, or anything that is not a photo', () => {
-    expect(uploadKindFromFilename('IMG_0001.HEIC')).toBeNull();
+  it('accepts iPhone HEIC and HEIF files', () => {
+    expect(uploadKindFromFilename('IMG_0001.HEIC')).toBe('HEIC');
+    expect(uploadKindFromFilename('IMG_0002.heif')).toBe('HEIC');
+  });
+
+  it('does not accept anything that is not a photo', () => {
     expect(uploadKindFromFilename('notes.txt')).toBeNull();
     expect(uploadKindFromFilename('no-extension')).toBeNull();
     expect(uploadKindFromFilename('photo.jpg.exe')).toBeNull();

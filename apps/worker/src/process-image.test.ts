@@ -26,14 +26,20 @@ const GOOD: Analysis = {
   takenAt: new Date('2024-03-09T14:05:06Z'),
   problem: null,
   copies: {
-    preview: { buffer: Buffer.from('preview-bytes'), width: 2048, height: 1365 },
-    thumbnail: { buffer: Buffer.from('thumb'), width: 480, height: 320 },
+    preview: {
+      buffer: Buffer.from('preview-bytes'),
+      contentType: 'image/jpeg',
+      width: 2048,
+      height: 1365,
+    },
+    grid: { buffer: Buffer.from('grid-b'), contentType: 'image/webp', width: 1080, height: 720 },
+    thumbnail: { buffer: Buffer.from('thumb'), contentType: 'image/webp', width: 480, height: 320 },
   },
 };
 
 let tempRoot: string;
 beforeEach(async () => {
-  tempRoot = await mkdtemp(join(tmpdir(), 'shootroom-process-test-'));
+  tempRoot = await mkdtemp(join(tmpdir(), 'shotroom-process-test-'));
 });
 afterEach(async () => {
   await rm(tempRoot, { recursive: true, force: true });
@@ -45,6 +51,8 @@ function setup(
     stored?: number;
     analysis?: Analysis;
     readerError?: Error;
+    /** The earlier photo with the same file, if any. */
+    duplicate?: string;
   } = {},
 ) {
   const saved: ProcessedImage[] = [];
@@ -56,6 +64,8 @@ function setup(
       saved.push(result);
     },
     giveUp: async () => {},
+    findDuplicate: async (_companyId, _imageId, sha256) =>
+      sha256 === 'abc123' ? (options.duplicate ?? null) : null,
     listWaiting: async () => [],
   };
   const files: Files = {
@@ -69,6 +79,7 @@ function setup(
       if (options.readerError) throw options.readerError;
       return options.analysis ?? GOOD;
     },
+    source: async () => null,
     close: async () => {},
   };
   return { deps: { repo, files, reader, tempRoot }, saved, puts };
@@ -81,7 +92,8 @@ describe('processImage', () => {
 
     expect(puts).toEqual([
       { key: 'c/co-1/i/img-1/preview.jpg', contentType: 'image/jpeg' },
-      { key: 'c/co-1/i/img-1/thumbnail.jpg', contentType: 'image/jpeg' },
+      { key: 'c/co-1/i/img-1/grid.webp', contentType: 'image/webp' },
+      { key: 'c/co-1/i/img-1/thumbnail.webp', contentType: 'image/webp' },
     ]);
     expect(saved).toHaveLength(1);
     expect(saved[0]).toMatchObject({
@@ -91,9 +103,37 @@ describe('processImage', () => {
       width: 6000,
       height: 4000,
       problem: null,
-      preview: { storageKey: 'c/co-1/i/img-1/preview.jpg', bytes: 13, width: 2048, height: 1365 },
-      thumbnail: { storageKey: 'c/co-1/i/img-1/thumbnail.jpg', bytes: 5, width: 480, height: 320 },
+      preview: {
+        storageKey: 'c/co-1/i/img-1/preview.jpg',
+        contentType: 'image/jpeg',
+        bytes: 13,
+        width: 2048,
+        height: 1365,
+      },
+      grid: {
+        storageKey: 'c/co-1/i/img-1/grid.webp',
+        contentType: 'image/webp',
+        bytes: 6,
+        width: 1080,
+        height: 720,
+      },
+      thumbnail: {
+        storageKey: 'c/co-1/i/img-1/thumbnail.webp',
+        contentType: 'image/webp',
+        bytes: 5,
+        width: 480,
+        height: 320,
+      },
     });
+  });
+
+  it('notes an earlier photo of the studio with the very same file', async () => {
+    const { deps, saved } = setup({ duplicate: 'img-0' });
+    await processImage(deps, 'img-1');
+    expect(saved[0]?.duplicateOfId).toBe('img-0');
+    const fresh = setup();
+    await processImage(fresh.deps, 'img-1');
+    expect(fresh.saved[0]?.duplicateOfId).toBeNull();
   });
 
   it('still saves the hash when no copies could be made, and says why', async () => {
@@ -105,6 +145,7 @@ describe('processImage', () => {
       sha256: 'abc123',
       problem: 'No preview inside.',
       preview: null,
+      grid: null,
       thumbnail: null,
     });
   });

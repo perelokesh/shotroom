@@ -1,11 +1,13 @@
 import {
+  DELETED_KEPT_DAYS,
   UPLOAD_EXTENSIONS,
   UPLOAD_EXTENSIONS_LABEL,
   UPLOAD_MAX_FILE_BYTES,
-  imageListResponseSchema,
   uploadKindFromFilename,
   type CreateUploadResponse,
-  type ImageSummary,
+  type LibraryCounts,
+  type LibraryPhoto,
+  type LibraryView,
 } from '@shotroom/shared';
 import {
   useCallback,
@@ -16,54 +18,86 @@ import {
   type ChangeEvent,
   type DragEvent,
 } from 'react';
-import { deletePhotos, SessionEndedError } from '../photos/api';
+import {
+  SessionEndedError,
+  changeTag,
+  deletePhotos,
+  fetchLibrary,
+  fetchTags,
+  lookupPhotos,
+  restorePhotos,
+} from '../photos/api';
 import { PhotoGrid } from '../photos/PhotoGrid';
 import {
-  countGroups,
   isSelectable,
   keepAddresses,
   mergeTiles,
-  needsPolling,
-  tileGroup,
+  pendingIds,
+  replacePhotos,
   uploadTotals,
+  withFreshFirstPage,
   type KnownAddresses,
   type LocalUpload,
-  type TileGroup,
 } from '../photos/photos';
 import { SelectionBar } from '../photos/SelectionBar';
+import { ShareDialog } from '../shares/ShareDialog';
 import { formatBytes } from './format';
-import { cancelUpload, createUpload, sendFile } from './uploadFile';
+import { createResumeStore } from './resumeStore';
+import { UploadRequestError, cancelUpload, createUpload, sendFile } from './uploadFile';
 import { UploadSummary, type SkippedFile } from './UploadSummary';
 
 const ACCEPT = UPLOAD_EXTENSIONS.map((extension) => `.${extension}`).join(',');
+const resumable = createResumeStore();
 let nextId = 1;
 
-type Filter = 'all' | Exclude<TileGroup, 'ready'>;
-const FILTER_LABELS: Record<Filter, string> = {
+/** Files sent at the same time. Each file also sends a few parts at once. */
+const PARALLEL_FILES = 3;
+/** How long "Undo" stays after a delete. */
+const UNDO_FOR_MS = 8000;
+
+const FILTER_LABELS: Record<LibraryView, string> = {
   all: 'All',
   attention: 'Needs attention',
   processing: 'In progress',
+  deleted: 'Recently deleted',
 };
+
+const NO_COUNTS: LibraryCounts = { all: 0, processing: 0, attention: 0, deleted: 0 };
+
+interface Notice {
+  text: string;
+  /** Photos an Undo brings back. */
+  undo?: string[];
+}
 
 /**
  * The studio's photos, and adding more. Uploads appear as tiles in the same grid as the library,
- * one file at a time, straight to storage. One line at the bottom sums up the batch.
+ * a few files at a time, straight to storage. The library loads a page at a time as the studio
+ * scrolls. One line at the bottom sums up the batch.
  */
 export function UploadPanel({ onSessionEnded }: { onSessionEnded: () => void }) {
   const [uploads, setUploads] = useState<LocalUpload[]>([]);
   const [skipped, setSkipped] = useState<SkippedFile[]>([]);
-  const [library, setLibrary] = useState<ImageSummary[] | null>(null);
+  const [library, setLibrary] = useState<LibraryPhoto[] | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [counts, setCounts] = useState<LibraryCounts>(NO_COUNTS);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [libraryError, setLibraryError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [filter, setFilter] = useState<Filter>('all');
+  const [view, setView] = useState<LibraryView>('all');
+  /** Only photos with this tag, when set. */
+  const [tag, setTag] = useState<string | null>(null);
+  const [tags, setTags] = useState<{ name: string; count: number }[]>([]);
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [sharing, setSharing] = useState(false);
   const controllers = useRef(new Map<number, AbortController>());
   const fileById = useRef(new Map<number, File>());
   const plans = useRef(new Map<number, CreateUploadResponse>());
   const queue = useRef<number[]>([]);
-  const busy = useRef(false);
+  const running = useRef(0);
+  const sentinel = useRef<HTMLDivElement>(null);
   const knownAddresses = useRef(new Map<string, KnownAddresses>());
 
   const update = useCallback((id: number, changes: Partial<LocalUpload>) => {
@@ -72,49 +106,130 @@ export function UploadPanel({ onSessionEnded }: { onSessionEnded: () => void }) 
     );
   }, []);
 
-  // Bumping this number loads the list again.
+  const failed = useCallback(
+    (error: unknown) => {
+      if (error instanceof SessionEndedError) {
+        // The login ended (it expires after 14 days, or the person signed out in another tab).
+        onSessionEnded();
+        return;
+      }
+      setLibraryError(error instanceof Error ? error.message : 'Could not load photos.');
+    },
+    [onSessionEnded],
+  );
+
+  const addresses = useCallback(
+    <T extends LibraryPhoto>(photos: T[]) =>
+      keepAddresses(photos, knownAddresses.current, Date.now()),
+    [],
+  );
+
+  // Bumping this number loads the first page again; pages further down stay.
   const [reloads, setReloads] = useState(0);
   const refreshLibrary = useCallback(() => setReloads((count) => count + 1), []);
+  const viewRef = useRef(`${view}|${tag ?? ''}`);
+  // The latest list and cursor, for merging a fresh first page without starting the effect again.
+  const libraryRef = useRef(library);
+  const cursorRef = useRef(nextCursor);
+  useEffect(() => {
+    libraryRef.current = library;
+    cursorRef.current = nextCursor;
+  }, [library, nextCursor]);
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch('/api/images', { signal: controller.signal })
-      .then(async (response) => {
-        if (response.status === 401) {
-          // The login ended (it expires after 14 days, or the person signed out in another tab).
-          onSessionEnded();
-          return;
-        }
-        const body: unknown = await response.json();
-        if (!response.ok) {
-          throw new Error(
-            body && typeof body === 'object' && 'error' in body
-              ? String(body.error)
-              : 'Could not load photos.',
-          );
-        }
-        setLibrary(
-          keepAddresses(
-            imageListResponseSchema.parse(body).items,
-            knownAddresses.current,
-            Date.now(),
-          ),
-        );
+    const key = `${view}|${tag ?? ''}`;
+    const switched = viewRef.current !== key;
+    viewRef.current = key;
+    fetchLibrary(view, null, controller.signal, fetch, tag)
+      .then((page) => {
+        const fresh = { items: addresses(page.items), nextCursor: page.nextCursor };
+        setCounts(page.counts);
         setLibraryError(null);
+        const merged = switched
+          ? fresh
+          : withFreshFirstPage(fresh, {
+              items: libraryRef.current ?? [],
+              nextCursor: cursorRef.current,
+            });
+        setLibrary(merged.items);
+        setNextCursor(merged.nextCursor);
       })
       .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        setLibraryError(error instanceof Error ? error.message : 'Could not load photos.');
+        if (!controller.signal.aborted) failed(error);
       });
     return () => controller.abort();
-  }, [reloads, onSessionEnded]);
+  }, [view, tag, reloads, addresses, failed]);
 
-  // While the worker is still making previews, look again every couple of seconds.
+  // The tag chips. Loaded again after every change to the library, so the counts stay right.
   useEffect(() => {
-    if (!library || !needsPolling(library)) return;
-    const timer = setTimeout(refreshLibrary, 2000);
+    fetchTags()
+      .then(setTags)
+      .catch(() => setTags([]));
+  }, [reloads]);
+
+  const loadMore = useCallback(async () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const page = await fetchLibrary(view, nextCursor, undefined, fetch, tag);
+      setLibrary((current) => {
+        const known = new Set((current ?? []).map((photo) => photo.id));
+        return [...(current ?? []), ...addresses(page.items).filter((p) => !known.has(p.id))];
+      });
+      setNextCursor(page.nextCursor);
+      setCounts(page.counts);
+    } catch (error) {
+      failed(error);
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [nextCursor, loadingMore, view, tag, addresses, failed]);
+
+  // The next page loads when the end of the grid comes into view.
+  useEffect(() => {
+    const element = sentinel.current;
+    if (!element || !nextCursor) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) void loadMore();
+      },
+      { rootMargin: '800px' },
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [nextCursor, loadMore]);
+
+  // While the worker is still making previews, ask about just those photos every couple of seconds.
+  const waiting = useMemo(() => pendingIds(library ?? []), [library]);
+  useEffect(() => {
+    if (waiting.length === 0) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      lookupPhotos(waiting, controller.signal)
+        .then((answer) => {
+          setLibrary((current) => replacePhotos(current ?? [], addresses(answer.items)));
+          setCounts(answer.counts);
+        })
+        .catch((error: unknown) => {
+          if (!controller.signal.aborted) failed(error);
+        });
+    }, 2000);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [waiting, addresses, failed]);
+
+  // Undo lasts a few seconds.
+  useEffect(() => {
+    if (!notice?.undo) return;
+    const timer = setTimeout(
+      () => setNotice((current) => (current === notice ? { text: current.text } : current)),
+      UNDO_FOR_MS,
+    );
     return () => clearTimeout(timer);
-  }, [library, refreshLibrary]);
+  }, [notice]);
 
   const totals = uploadTotals(uploads);
 
@@ -134,17 +249,36 @@ export function UploadPanel({ onSessionEnded }: { onSessionEnded: () => void }) 
       const controller = new AbortController();
       controllers.current.set(id, controller);
       update(id, { status: 'uploading', message: undefined });
-      try {
-        let plan = plans.current.get(id);
-        if (!plan) {
-          plan = await createUpload(file);
-          plans.current.set(id, plan);
-          update(id, { imageId: plan.imageId });
-        }
-        await sendFile(file, plan, {
+      const send = (plan: CreateUploadResponse) => {
+        plans.current.set(id, plan);
+        update(id, { imageId: plan.imageId });
+        return sendFile(file, plan, {
           signal: controller.signal,
           onProgress: (loaded) => update(id, { loaded }),
         });
+      };
+      const fresh = async () => {
+        const plan = await createUpload(file);
+        resumable.remember(file, plan);
+        return plan;
+      };
+      try {
+        const known = plans.current.get(id);
+        // The same file added again after the page was closed continues where it stopped.
+        const saved = known ? null : resumable.find(file);
+        try {
+          await send(known ?? saved ?? (await fresh()));
+        } catch (error) {
+          // A saved plan whose upload has since finished, been deleted or released by the worker.
+          const stale =
+            saved &&
+            error instanceof UploadRequestError &&
+            (error.status === 404 || error.status === 409);
+          if (!stale) throw error;
+          resumable.forget(file);
+          await send(await fresh());
+        }
+        resumable.forget(file);
         update(id, { status: 'done', loaded: file.size });
         fileById.current.delete(id);
         refreshLibrary();
@@ -162,16 +296,16 @@ export function UploadPanel({ onSessionEnded }: { onSessionEnded: () => void }) 
     [refreshLibrary, update],
   );
 
-  /** One file at a time: when the current file ends, the next waiting file starts. */
-  const startNext = useCallback(async () => {
-    if (busy.current) return;
-    busy.current = true;
-    try {
-      for (let id = queue.current.shift(); id !== undefined; id = queue.current.shift()) {
-        await run(id);
-      }
-    } finally {
-      busy.current = false;
+  /** A few files at a time: when one ends, the next waiting file starts. */
+  const startNext = useCallback(() => {
+    while (running.current < PARALLEL_FILES) {
+      const id = queue.current.shift();
+      if (id === undefined) return;
+      running.current++;
+      void run(id).finally(() => {
+        running.current--;
+        startNext();
+      });
     }
   }, [run]);
 
@@ -208,7 +342,7 @@ export function UploadPanel({ onSessionEnded }: { onSessionEnded: () => void }) 
         ...(running ? current : current.filter((upload) => upload.status !== 'done')),
       ];
     });
-    void startNext();
+    startNext();
   }
 
   function onPick(event: ChangeEvent<HTMLInputElement>) {
@@ -226,13 +360,15 @@ export function UploadPanel({ onSessionEnded }: { onSessionEnded: () => void }) 
     if (upload.status !== 'failed' || !fileById.current.has(upload.id)) return;
     update(upload.id, { status: 'waiting', message: undefined });
     queue.current.push(upload.id);
-    void startNext();
+    startNext();
   }
 
   /** Stops an upload, frees its space in storage and takes it out of the library. */
   function remove(upload: LocalUpload) {
     queue.current = queue.current.filter((id) => id !== upload.id);
     controllers.current.get(upload.id)?.abort();
+    const file = fileById.current.get(upload.id);
+    if (file) resumable.forget(file);
     fileById.current.delete(upload.id);
     const plan = plans.current.get(upload.id);
     plans.current.delete(upload.id);
@@ -250,13 +386,63 @@ export function UploadPanel({ onSessionEnded }: { onSessionEnded: () => void }) 
     (upload) => upload.status === 'waiting' || upload.status === 'uploading',
   );
 
-  const tiles = useMemo(() => mergeTiles(uploads, library ?? []), [uploads, library]);
-  const counts = countGroups(tiles);
-  // A filter that no longer has photos falls back to all of them.
-  const activeFilter = filter !== 'all' && counts[filter] === 0 ? 'all' : filter;
-  const shown =
-    activeFilter === 'all' ? tiles : tiles.filter((tile) => tileGroup(tile) === activeFilter);
+  // This page's uploads show in All and In progress; the other filters are the server's.
+  const withUploads = !tag && (view === 'all' || view === 'processing');
+  const tiles = useMemo(
+    () => mergeTiles(withUploads ? uploads : [], library ?? []),
+    [withUploads, uploads, library],
+  );
+  const shown = tiles;
   const selectable = shown.filter(isSelectable).map((tile) => tile.photo.id);
+  const tagCount = tags.find((known) => known.name === tag)?.count ?? 0;
+  const selectableCount = Math.max(selectable.length, tag ? tagCount : counts[view]);
+
+  function choose(next: LibraryView, nextTag: string | null = null) {
+    if (next === view && nextTag === tag) return;
+    stopSelecting();
+    setLibrary(null);
+    setNextCursor(null);
+    setView(next);
+    setTag(nextTag);
+  }
+
+  async function tagSelected(action: 'tag' | 'untag', name: string) {
+    try {
+      const changed = await changeTag(action, [...selected], name);
+      const photos = changed === 1 ? '1 photo' : `${changed} photos`;
+      setNotice({
+        text: action === 'tag' ? `Tagged ${photos} “${name}”` : `Took “${name}” off ${photos}`,
+      });
+      stopSelecting();
+    } catch (error) {
+      if (error instanceof SessionEndedError) {
+        onSessionEnded();
+        return;
+      }
+      setNotice({ text: error instanceof Error ? error.message : 'The tag could not be saved.' });
+    } finally {
+      refreshLibrary();
+    }
+  }
+
+  /** Select all means all of this filter, so the pages not loaded yet are loaded first. */
+  async function selectAll() {
+    let items = library ?? [];
+    let cursor = nextCursor;
+    try {
+      while (cursor) {
+        const page = await fetchLibrary(view, cursor, undefined, fetch, tag);
+        items = [...items, ...addresses(page.items)];
+        cursor = page.nextCursor;
+      }
+    } catch (error) {
+      failed(error);
+      return;
+    }
+    setLibrary(items);
+    setNextCursor(null);
+    setSelected(new Set(items.map((photo) => photo.id)));
+  }
 
   function toggle(imageId: string) {
     setSelected((current) => {
@@ -279,22 +465,49 @@ export function UploadPanel({ onSessionEnded }: { onSessionEnded: () => void }) 
       setUploads((current) =>
         current.filter((upload) => !(upload.imageId && selected.has(upload.imageId))),
       );
-      setNotice(deleted === 1 ? '1 photo deleted.' : `${deleted} photos deleted.`);
+      setLibrary((current) => (current ?? []).filter((photo) => !selected.has(photo.id)));
+      setNotice({
+        text: deleted === 1 ? '1 photo deleted' : `${deleted} photos deleted`,
+        undo: ids,
+      });
       stopSelecting();
     } catch (error) {
       if (error instanceof SessionEndedError) {
         onSessionEnded();
         return;
       }
-      setNotice(error instanceof Error ? error.message : 'The photos could not be deleted.');
+      setNotice({
+        text: error instanceof Error ? error.message : 'The photos could not be deleted.',
+      });
     } finally {
       refreshLibrary();
     }
   }
 
-  const empty = library !== null && tiles.length === 0;
+  async function restore(ids: string[], afterUndo: boolean) {
+    try {
+      const restored = await restorePhotos(ids);
+      if (!afterUndo) {
+        setLibrary((current) => (current ?? []).filter((photo) => !ids.includes(photo.id)));
+      }
+      setNotice({ text: restored === 1 ? '1 photo restored' : `${restored} photos restored` });
+      stopSelecting();
+    } catch (error) {
+      if (error instanceof SessionEndedError) {
+        onSessionEnded();
+        return;
+      }
+      setNotice({
+        text: error instanceof Error ? error.message : 'The photos could not be restored.',
+      });
+    } finally {
+      refreshLibrary();
+    }
+  }
+
+  const empty = library !== null && tiles.length === 0 && view === 'all' && counts.all === 0;
   const addButton = (
-    <label className="add-photos touch-only">
+    <label className="add-photos">
       <input type="file" multiple accept={ACCEPT} onChange={onPick} />
       Add photos
     </label>
@@ -333,11 +546,6 @@ export function UploadPanel({ onSessionEnded }: { onSessionEnded: () => void }) 
           </div>
         )}
       </div>
-      {!empty && (
-        <p className="drop-hint touch-only">
-          JPEG and RAW, up to {formatBytes(UPLOAD_MAX_FILE_BYTES)} each.
-        </p>
-      )}
 
       {libraryError && (
         <p role="alert" className="bad">
@@ -346,57 +554,98 @@ export function UploadPanel({ onSessionEnded }: { onSessionEnded: () => void }) 
       )}
       {library === null && !libraryError && <p className="muted">Loading your photos…</p>}
 
-      {/* With no photos, every screen gets the large area. Otherwise only desktops keep it (see styles.css);
-          phones and tablets use the Add photos button. */}
-      {library !== null && (
-        <label
-          className={['dropzone', dragging && 'dragging', !empty && 'desktop-only']
-            .filter(Boolean)
-            .join(' ')}
-        >
+      {/* With no photos, the large area invites the first upload. Once there are photos, the whole
+          section still takes drops: its outline shows only while a file is dragged over it. */}
+      {empty && (
+        <label className={dragging ? 'dropzone dragging' : 'dropzone'}>
           <input type="file" multiple accept={ACCEPT} onChange={onPick} />
-          <span className="dropzone-title">
-            {empty
-              ? 'No photos yet. Choose photos or drop them here.'
-              : 'Choose photos or drop them here'}
-          </span>
+          <span className="dropzone-title">No photos yet. Choose photos or drop them here</span>
           <span className="dropzone-hint">
-            JPEG and RAW files, up to {formatBytes(UPLOAD_MAX_FILE_BYTES)} each
+            JPEG, HEIC and RAW files, up to {formatBytes(UPLOAD_MAX_FILE_BYTES)} each
           </span>
         </label>
       )}
+      {dragging && !empty && (
+        <p className="drop-overlay" aria-hidden="true">
+          Drop to upload
+        </p>
+      )}
 
-      {tiles.length > 0 && (counts.attention > 0 || counts.processing > 0) && (
+      {!empty && (
         <div className="chips" role="group" aria-label="Show">
-          {(['all', 'attention', 'processing'] as const).map((key) =>
-            key === 'all' || counts[key] > 0 ? (
+          {(['all', 'attention', 'processing', 'deleted'] as const).map((key) =>
+            key === 'all' || key === view || counts[key] > 0 ? (
               <button
                 key={key}
                 className={key === 'attention' ? 'chip chip-attention' : 'chip'}
-                aria-pressed={activeFilter === key}
-                onClick={() => setFilter(key)}
+                aria-pressed={view === key && !tag}
+                onClick={() => choose(key)}
               >
-                {FILTER_LABELS[key]} {counts[key]}
+                {FILTER_LABELS[key]} <span className="chip-count">{counts[key]}</span>
               </button>
             ) : null,
           )}
+          {tags.length > 0 && <span className="chips-divider" aria-hidden="true" />}
+          {tags.map((known) => (
+            <button
+              key={known.name}
+              className="chip chip-tag"
+              aria-pressed={tag === known.name}
+              onClick={() => choose('all', tag === known.name ? null : known.name)}
+            >
+              {known.name} <span className="chip-count">{known.count}</span>
+            </button>
+          ))}
         </div>
+      )}
+      {view === 'deleted' && (
+        <p className="muted">
+          Deleted photos stay here for {DELETED_KEPT_DAYS} days, then their files are removed for
+          good.
+        </p>
       )}
 
       {selecting && (
         <SelectionBar
           count={selected.size}
-          selectableCount={selectable.length}
-          onSelectAll={() => setSelected(new Set(selectable))}
+          selectableCount={selectableCount}
+          restoring={view === 'deleted'}
+          onSelectAll={() => void selectAll()}
           onClear={() => setSelected(new Set())}
           onDelete={deleteSelected}
+          onRestore={() => restore([...selected], false)}
+          onShare={() => setSharing(true)}
           onDone={stopSelecting}
+          tags={tags.map((known) => known.name)}
+          activeTag={tag}
+          onTag={tagSelected}
+        />
+      )}
+      {sharing && (
+        <ShareDialog
+          // Only photos that are ready can be shared; the server leaves out the rest.
+          imageIds={[...selected]}
+          onClose={(created) => {
+            setSharing(false);
+            if (created) {
+              setNotice({ text: 'Link made. All your links are under Links' });
+              stopSelecting();
+            }
+          }}
         />
       )}
       <p className="notice" role="status">
-        {notice}
+        {notice?.text}
+        {notice?.undo && (
+          <button className="quiet" onClick={() => void restore(notice.undo!, true)}>
+            Undo
+          </button>
+        )}
       </p>
 
+      {library !== null && shown.length === 0 && !empty && (
+        <p className="muted">{view === 'deleted' ? 'Nothing deleted lately' : 'No photos here'}</p>
+      )}
       {shown.length > 0 && (
         <PhotoGrid
           tiles={shown}
@@ -407,6 +656,8 @@ export function UploadPanel({ onSessionEnded }: { onSessionEnded: () => void }) 
           onRemove={remove}
         />
       )}
+      <div ref={sentinel} />
+      {loadingMore && <p className="muted">Loading more photos…</p>}
 
       <UploadSummary
         totals={totals}

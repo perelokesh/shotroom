@@ -29,7 +29,7 @@ function remove(client: Client, imageIds: unknown) {
   return client.call('/images/delete', { method: 'POST', body: JSON.stringify({ imageIds }) });
 }
 
-const folder = await mkdtemp(join(tmpdir(), 'shootroom-verify-delete-'));
+const folder = await mkdtemp(join(tmpdir(), 'shotroom-verify-delete-'));
 const maker = createTestPhotoMaker();
 
 try {

@@ -1,17 +1,5 @@
 import { z } from 'zod';
 
-/** What the studio chooses when uploading. The original is always kept. */
-export const uploadPresetSchema = z.enum([
-  'ORIGINAL_ONLY',
-  'ORIGINAL_PLUS_JPEG',
-  'ORIGINAL_PLUS_WEB',
-]);
-export type UploadPreset = z.infer<typeof uploadPresetSchema>;
-
-/** What a client may download from a share link. */
-export const downloadQualitySchema = z.enum(['ORIGINAL', 'JPEG_COPY', 'WEB_COPY']);
-export type DownloadQuality = z.infer<typeof downloadQualitySchema>;
-
 const checkSchema = z.object({
   ok: z.boolean(),
   error: z.string().optional(),
@@ -33,3 +21,4 @@ export * from './image-files';
 export * from './jobs';
 export * from './uploads';
 export * from './studios';
+export * from './shares';

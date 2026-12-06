@@ -1,22 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { downloadQualitySchema, imageKindFromFilename, readinessSchema } from './index';
-
-describe('imageKindFromFilename', () => {
-  it.each([
-    ['IMG_0412.CR3', 'RAW'],
-    ['DSC_0001.nef', 'RAW'],
-    ['wedding.JPG', 'JPEG'],
-    ['photo.jpeg', 'JPEG'],
-    ['IMG_8841.HEIC', 'HEIC'],
-  ])('%s is %s', (name, kind) => {
-    expect(imageKindFromFilename(name)).toBe(kind);
-  });
-
-  it('rejects unsupported and extension-less files', () => {
-    expect(imageKindFromFilename('notes.txt')).toBeNull();
-    expect(imageKindFromFilename('README')).toBeNull();
-  });
-});
+import { downloadQualitySchema, readinessSchema } from './index';
 
 describe('schemas', () => {
   it('accepts the three download qualities only', () => {

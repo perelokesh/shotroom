@@ -4,10 +4,18 @@ import {
   type CreateMultipartUploadCommand,
   type ListPartsCommand,
   type PutBucketCorsCommand,
+  type PutBucketLifecycleConfigurationCommand,
   type S3Client,
 } from '@aws-sdk/client-s3';
 import { describe, expect, it } from 'vitest';
-import { createStorageClient, createUploadStorage, ensureBucketCors } from './index';
+import {
+  ABORT_UNFINISHED_UPLOADS_AFTER_DAYS,
+  attachment,
+  createStorageClient,
+  createUploadStorage,
+  ensureBucketCors,
+  ensureBucketLifecycle,
+} from './index';
 
 /** A pretend S3 client that records every command and answers from a queue. */
 function fakeClient(...answers: unknown[]) {
@@ -100,15 +108,17 @@ describe('createUploadStorage', () => {
     expect(sent[0]).toBeInstanceOf(HeadObjectCommand);
   });
 
-  it('signs a part address without a checksum, so a browser can use it', async () => {
+  it('signs a part address that requires the part MD5, and no other checksum', async () => {
     const { client } = fakeClient();
     const storage = createUploadStorage({ client, signingClient, bucket: 'b' });
-    const url = new URL(await storage.signPart('c/1/i/2/original.jpg', 'upload-1', 3));
+    const md5 = 'XUFAKrxLKna5cZ2REBfFkg==';
+    const url = new URL(await storage.signPart('c/1/i/2/original.jpg', 'upload-1', 3, md5));
     expect(url.origin).toBe('http://localhost:8333');
     expect(url.pathname).toBe('/b/c/1/i/2/original.jpg');
     expect(url.searchParams.get('partNumber')).toBe('3');
     expect(url.searchParams.get('uploadId')).toBe('upload-1');
     expect([...url.searchParams.keys()].some((name) => name.includes('checksum'))).toBe(false);
+    expect(url.searchParams.get('X-Amz-SignedHeaders')).toContain('content-md5');
   });
 });
 
@@ -120,5 +130,39 @@ describe('ensureBucketCors', () => {
     expect(rule?.AllowedOrigins).toEqual(['http://localhost:5173']);
     expect(rule?.ExposeHeaders).toContain('ETag');
     expect(rule?.AllowedMethods).toContain('PUT');
+  });
+});
+
+describe('ensureBucketLifecycle', () => {
+  it('throws away unfinished uploads after a couple of days', async () => {
+    const { client, sent } = fakeClient({});
+    await ensureBucketLifecycle(client, 'b');
+    const input = (sent[0] as PutBucketLifecycleConfigurationCommand).input;
+    expect(input.Bucket).toBe('b');
+    expect(input.LifecycleConfiguration?.Rules).toEqual([
+      expect.objectContaining({
+        Status: 'Enabled',
+        AbortIncompleteMultipartUpload: {
+          DaysAfterInitiation: ABORT_UNFINISHED_UPLOADS_AFTER_DAYS,
+        },
+      }),
+    ]);
+  });
+});
+
+describe('downloads under a name', () => {
+  it('asks storage to send the file as an attachment with its name', async () => {
+    const { client } = fakeClient();
+    const storage = createUploadStorage({ client, signingClient, bucket: 'b' });
+    const url = new URL(
+      await storage.signDownload('c/1/i/2/original.cr3', { saveAs: 'IMG_1.CR3' }),
+    );
+    expect(url.searchParams.get('response-content-disposition')).toBe(attachment('IMG_1.CR3'));
+  });
+
+  it('keeps accented names and makes the plain name safe', () => {
+    expect(attachment('Mélanie "best".jpg')).toBe(
+      `attachment; filename="M_lanie _best_.jpg"; filename*=UTF-8''M%C3%A9lanie%20%22best%22.jpg`,
+    );
   });
 });

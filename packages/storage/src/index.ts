@@ -40,7 +40,7 @@ export async function assertBucketReachable(client: S3Client, bucket: string): P
 export function imageVersionKey(
   companyId: string,
   imageId: string,
-  kind: 'original' | 'jpeg-copy' | 'web-copy' | 'preview' | 'thumbnail',
+  kind: 'original' | 'jpeg-copy' | 'web-copy' | 'preview' | 'grid' | 'thumbnail',
   extension: string,
 ): string {
   const ext = extension.replace(/^\./, '').toLowerCase();

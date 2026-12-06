@@ -52,11 +52,62 @@ jobs:
       - uses: ./.github/actions/setup
       - run: pnpm build
 
+  # The whole system against real Postgres, SeaweedFS and Mailpit: migrations, the verify scripts
+  # (upload, processing, sharing…), and one browser flow end to end.
+  integration:
+    name: Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup
+
+      - name: Start Postgres, storage and mail
+        run: docker compose up -d --wait
+
+      - name: Write .env for CI
+        run: |
+          cp .env.example .env
+          # A throwaway secret for this run only.
+          sed -i "s|^BETTER_AUTH_SECRET=.*|BETTER_AUTH_SECRET=$(openssl rand -base64 32)|" .env
+
+      - name: Apply migrations, and check they match schema.prisma
+        run: |
+          pnpm db:deploy
+          pnpm db:check
+
+      - run: pnpm storage:setup
+
+      - name: Start the API, the worker and the web app
+        run: |
+          pnpm dev > dev.log 2>&1 &
+          for url in http://localhost:3000/health/ready http://localhost:5173; do
+            timeout 120 bash -c "until curl -sf $url > /dev/null; do sleep 2; done"
+          done
+
+      - run: pnpm verify
+
+      - name: Install the browser for the end-to-end test
+        run: pnpm --filter @shotroom/web exec playwright install --with-deps chromium
+      - run: pnpm e2e
+
+      - name: Logs of the apps
+        if: failure()
+        run: cat dev.log
+
+      - name: Keep the Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: apps/web/playwright-report
+          retention-days: 7
+
   # One name for branch protection to require. It fails if any job above failed or was cancelled.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [lint, typecheck, test, build]
+    needs: [lint, typecheck, test, build, integration]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

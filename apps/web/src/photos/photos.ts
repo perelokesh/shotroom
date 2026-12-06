@@ -1,8 +1,44 @@
-import type { ImageSummary, UploadImageKind } from '@shotroom/shared';
+import type { ImageSummary, LibraryPhoto, UploadImageKind } from '@shotroom/shared';
 
-/** True while the worker still owes a preview to at least one uploaded photo. */
-export function needsPolling(photos: readonly ImageSummary[]): boolean {
-  return photos.some((photo) => photo.status === 'UPLOADED' && photo.previewState === 'PENDING');
+/** Photos the worker still owes a preview. The page asks about just these until they are ready. */
+export function pendingIds(photos: readonly ImageSummary[]): string[] {
+  return photos
+    .filter((photo) => photo.status === 'UPLOADED' && photo.previewState === 'PENDING')
+    .map((photo) => photo.id);
+}
+
+/** Newest first, as the server sorts: by when the upload started, then by id. */
+function isOlder(photo: LibraryPhoto, than: LibraryPhoto): boolean {
+  return (
+    photo.createdAt < than.createdAt || (photo.createdAt === than.createdAt && photo.id < than.id)
+  );
+}
+
+/**
+ * Puts a fresh first page in front of the pages already loaded: new photos appear at the top, and
+ * the studio does not lose its place further down. Photos that moved out of this filter (deleted,
+ * or now ready) disappear from the first page's range.
+ */
+export function withFreshFirstPage(
+  fresh: { items: LibraryPhoto[]; nextCursor: string | null },
+  loaded: { items: LibraryPhoto[]; nextCursor: string | null },
+): { items: LibraryPhoto[]; nextCursor: string | null } {
+  const last = fresh.items.at(-1);
+  if (!fresh.nextCursor || !last) return fresh;
+  const inFresh = new Set(fresh.items.map((photo) => photo.id));
+  const older = loaded.items.filter((photo) => !inFresh.has(photo.id) && isOlder(photo, last));
+  return older.length > 0
+    ? { items: [...fresh.items, ...older], nextCursor: loaded.nextCursor }
+    : fresh;
+}
+
+/** Swaps in newer copies of some photos, keeping the order. */
+export function replacePhotos(
+  photos: readonly LibraryPhoto[],
+  updated: readonly LibraryPhoto[],
+): LibraryPhoto[] {
+  const byId = new Map(updated.map((photo) => [photo.id, photo]));
+  return photos.map((photo) => byId.get(photo.id) ?? photo);
 }
 
 /** The temporary addresses the browser was given for one photo, and when. */
@@ -20,11 +56,11 @@ const REUSE_FOR_MS = 30 * 60 * 1000;
  * was already shown would be downloaded again and flicker. This keeps the address a photo already had
  * for a while. `known` is remembered between calls (it is changed by this function).
  */
-export function keepAddresses(
-  photos: ImageSummary[],
+export function keepAddresses<T extends ImageSummary>(
+  photos: T[],
   known: Map<string, KnownAddresses>,
   now: number,
-): ImageSummary[] {
+): T[] {
   const seen = new Set<string>();
   const result = photos.map((photo) => {
     if (!photo.thumbnailUrl || !photo.previewUrl) return photo;
@@ -40,7 +76,6 @@ export function keepAddresses(
     });
     return photo;
   });
-  for (const id of known.keys()) if (!seen.has(id)) known.delete(id);
   return result;
 }
 
@@ -64,7 +99,8 @@ export function formatDimensions(width: number | null, height: number | null): s
 /** What a tile says when it has no picture to show yet (or ever). */
 export function tileMessage(photo: ImageSummary): string | null {
   if (photo.previewState === 'READY') return null;
-  if (photo.status === 'UPLOADING') return 'Uploading…';
+  // This page is not sending it (that would be an upload tile): another tab is, or nobody is any more.
+  if (photo.status === 'UPLOADING') return 'Not finished. Add the same file to continue';
   if (photo.status === 'FAILED') return 'Upload failed';
   if (photo.previewState === 'PENDING') return 'Preparing preview…';
   return 'No preview';
@@ -87,7 +123,7 @@ export interface LocalUpload {
 /** One square in the grid: a file being uploaded from this page, or a photo of the library. */
 export type Tile =
   | { type: 'upload'; key: string; upload: LocalUpload }
-  | { type: 'photo'; key: string; photo: ImageSummary };
+  | { type: 'photo'; key: string; photo: LibraryPhoto };
 
 /**
  * Puts this page's uploads first, then the library. A photo that is still being uploaded here is
@@ -95,7 +131,7 @@ export type Tile =
  */
 export function mergeTiles(
   uploads: readonly LocalUpload[],
-  photos: readonly ImageSummary[],
+  photos: readonly LibraryPhoto[],
 ): Tile[] {
   const listed = new Set(photos.map((photo) => photo.id));
   const shownAsUpload = new Set<string>();
@@ -128,9 +164,12 @@ export function countGroups(tiles: readonly Tile[]): Record<TileGroup | 'all', n
   return counts;
 }
 
-/** Only finished photos can be selected. A file still uploading is cancelled from its own tile. */
+/**
+ * Every photo of the library can be selected, including an upload nobody finished (deleting it frees
+ * its space). A file this page is sending is cancelled from its own tile instead.
+ */
 export function isSelectable(tile: Tile): tile is Extract<Tile, { type: 'photo' }> {
-  return tile.type === 'photo' && tile.photo.status !== 'UPLOADING';
+  return tile.type === 'photo';
 }
 
 export interface UploadTotals {

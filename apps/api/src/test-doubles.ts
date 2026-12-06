@@ -4,12 +4,14 @@ import type { AccountDeps } from './accounts';
 /**
  * Login and studios for tests, without a database or Better Auth.
  * A request counts as signed in when it carries a header `x-test-user: <name>`.
- *   alice and bob each own a studio (studio-alice, studio-bob). carol has no studio yet.
+ *   alice and bob each own a studio (studio-alice, studio-bob). dave is a member (not the owner)
+ *   of Alice's studio. carol has no studio yet.
  */
 export function fakeAccounts() {
   const studios = new Map<string, Studio>([
     ['alice', { id: 'studio-alice', name: "Alice's studio", role: 'OWNER' }],
     ['bob', { id: 'studio-bob', name: "Bob's studio", role: 'OWNER' }],
+    ['dave', { id: 'studio-alice', name: "Alice's studio", role: 'MEMBER' }],
   ]);
   const authRequests: Request[] = [];
   const accounts: AccountDeps = {

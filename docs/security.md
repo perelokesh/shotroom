@@ -20,7 +20,7 @@ Shotroom stores other people's photos, often of weddings and families. A leak is
 
 Test each of these, do not just assume it:
 
-- **Share links:** random, unguessable tokens (at least 128 bits), expiry (default 30 days), revoke, optional password, rate-limited password attempts, `noindex` on every client page. Do not log full link URLs.
+- **Share links:** random, unguessable tokens (at least 128 bits), expiry (default 30 days), revoke, optional password, rate-limited password attempts, `noindex` on every client page. Do not log full link URLs. Built in ADR 0010 (128-bit HMAC tokens, expiry, turn off, `noindex`, rate limit, tokens redacted from logs); the optional password is still to do.
 - **Tokens at rest:** links are stored so they can be copied again. Keep the database private, or derive tokens from an HMAC (open risk 6 in the design notes).
 - **Storage:** buckets are private. Browsers get short-lived signed URLs only. Direct-to-storage upload allows only your own app origins (CORS).
 - **Company isolation:** every query filters by `companyId`. Write tests that prove studio A can never read studio B's photos, albums, links or downloads.
