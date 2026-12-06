@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { UPLOAD_PART_SIZE } from '@shotroom/shared';
+import { IMAGE_PAGE_SIZE, UPLOAD_PART_SIZE, type LibraryView } from '@shotroom/shared';
 import type { PartInfo, UploadStorage } from '@shotroom/storage';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
@@ -8,6 +8,8 @@ import type { JobQueue } from './jobs';
 import { fakeAccounts } from './test-doubles';
 
 const env = { NODE_ENV: 'test' as const, WEB_ORIGIN: 'http://localhost:5173' };
+/** The MD5 of "hello", as Content-MD5 carries it. */
+const MD5 = 'XUFAKrxLKna5cZ2REBfFkg==';
 const ok = async () => {};
 
 /** A database kept in memory. */
@@ -17,10 +19,48 @@ function memoryRepo() {
     UploadRecord & {
       filename: string;
       createdAt: Date;
-      deleted: boolean;
+      deletedAt: Date | null;
+      tags: Set<string>;
       worker: Partial<ImageRow>;
     }
   >();
+  let clock = Date.UTC(2026, 11, 6);
+  const toRow = (image: typeof images extends Map<string, infer V> ? V : never): ImageRow => ({
+    id: image.imageId,
+    originalFilename: image.filename,
+    kind: image.kind,
+    status: image.status,
+    bytes: image.bytes,
+    createdAt: image.createdAt,
+    deletedAt: image.deletedAt,
+    width: null,
+    height: null,
+    takenAt: null,
+    sha256: null,
+    processedAt: null,
+    processingError: null,
+    duplicateOf: null,
+    tags: [...image.tags].sort(),
+    thumbnailKey: null,
+    previewKey: null,
+    ...image.worker,
+  });
+  const inView = (row: ImageRow, view: LibraryView) => {
+    if (view === 'deleted') return row.deletedAt !== null && row.status === 'UPLOADED';
+    if (row.deletedAt) return false;
+    if (view === 'processing') {
+      return row.status === 'UPLOADING' || (row.status === 'UPLOADED' && !row.processedAt);
+    }
+    if (view === 'attention') {
+      return row.status === 'FAILED' || (!!row.processedAt && row.thumbnailKey === null);
+    }
+    return true;
+  };
+  const studioRows = (companyId: string) =>
+    [...images.values()]
+      .filter((image) => image.companyId === companyId)
+      .map(toRow)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1));
   const repo: ImageRepo = {
     createImage: async ({ companyId, originalFilename, kind }) => {
       const imageId = randomUUID();
@@ -33,8 +73,9 @@ function memoryRepo() {
         uploadId: null,
         bytes: 0,
         filename: originalFilename,
-        createdAt: new Date(),
-        deleted: false,
+        createdAt: new Date((clock += 1000)),
+        deletedAt: null,
+        tags: new Set(),
         worker: {},
       });
       return imageId;
@@ -45,41 +86,97 @@ function memoryRepo() {
     },
     findUpload: async (companyId, imageId) => {
       const image = images.get(imageId);
-      return image && image.companyId === companyId && !image.deleted ? image : null;
+      return image && image.companyId === companyId && !image.deletedAt ? image : null;
     },
     finishUpload: async (imageId, status) => {
       Object.assign(images.get(imageId)!, { status, uploadId: null });
     },
-    list: async (companyId): Promise<ImageRow[]> =>
+    list: async ({ companyId, view, tag, after, limit }) => {
+      const rows = studioRows(companyId)
+        .filter((row) => inView(row, view))
+        .filter((row) => !tag || row.tags.some((name) => name.toLowerCase() === tag.toLowerCase()))
+        .filter(
+          (row) =>
+            !after ||
+            row.createdAt < after.createdAt ||
+            (row.createdAt.getTime() === after.createdAt.getTime() && row.id < after.id),
+        );
+      const page = rows.slice(0, limit);
+      const last = page.at(-1);
+      return {
+        rows: page,
+        next: rows.length > limit && last ? { createdAt: last.createdAt, id: last.id } : null,
+      };
+    },
+    findByIds: async (companyId, imageIds) =>
+      studioRows(companyId).filter((row) => imageIds.includes(row.id) && !row.deletedAt),
+    counts: async (companyId) => {
+      const rows = studioRows(companyId);
+      const count = (view: LibraryView) => rows.filter((row) => inView(row, view)).length;
+      return {
+        all: count('all'),
+        processing: count('processing'),
+        attention: count('attention'),
+        deleted: count('deleted'),
+      };
+    },
+    storageUsed: async (companyId) =>
       [...images.values()]
-        .filter((image) => image.companyId === companyId && !image.deleted)
-        .map((image) => ({
-          id: image.imageId,
-          originalFilename: image.filename,
-          kind: image.kind,
-          status: image.status,
-          bytes: image.bytes,
-          createdAt: image.createdAt,
-          width: null,
-          height: null,
-          takenAt: null,
-          sha256: null,
-          processedAt: null,
-          processingError: null,
-          thumbnailKey: null,
-          previewKey: null,
-          ...image.worker,
-        })),
-    deleteImages: async (companyId, imageIds) => {
-      let count = 0;
+        .filter((image) => image.companyId === companyId && image.status !== 'FAILED')
+        .reduce((sum, image) => sum + image.bytes, 0),
+    restoreImages: async (companyId, imageIds) => {
+      let restored = 0;
       for (const id of imageIds) {
         const image = images.get(id);
-        if (!image || image.companyId !== companyId || image.deleted) continue;
-        if (image.status === 'UPLOADING') continue;
-        image.deleted = true;
-        count++;
+        if (!image || image.companyId !== companyId || !image.deletedAt) continue;
+        if (image.status !== 'UPLOADED') continue;
+        image.deletedAt = null;
+        restored++;
       }
-      return count;
+      return restored;
+    },
+    deleteImages: async (companyId, imageIds) => {
+      let deleted = 0;
+      const unfinished: { storageKey: string; uploadId: string }[] = [];
+      for (const id of imageIds) {
+        const image = images.get(id);
+        if (!image || image.companyId !== companyId || image.deletedAt) continue;
+        if (image.status === 'UPLOADING' && image.uploadId) {
+          unfinished.push({ storageKey: image.storageKey, uploadId: image.uploadId });
+          Object.assign(image, { status: 'FAILED', uploadId: null });
+        }
+        image.deletedAt = new Date();
+        deleted++;
+      }
+      return { deleted, unfinished };
+    },
+    listTags: async (companyId) => {
+      const counts = new Map<string, number>();
+      for (const row of studioRows(companyId).filter((row) => !row.deletedAt)) {
+        for (const name of row.tags) counts.set(name, (counts.get(name) ?? 0) + 1);
+      }
+      return [...counts]
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => (a.name < b.name ? -1 : 1));
+    },
+    tagImages: async (companyId, imageIds, name) => {
+      let changed = 0;
+      for (const id of imageIds) {
+        const image = images.get(id);
+        if (!image || image.companyId !== companyId || image.deletedAt || image.tags.has(name))
+          continue;
+        image.tags.add(name);
+        changed++;
+      }
+      return changed;
+    },
+    untagImages: async (companyId, imageIds, name) => {
+      let changed = 0;
+      for (const id of imageIds) {
+        const image = images.get(id);
+        if (image?.companyId === companyId && image.tags.delete(name)) changed++;
+      }
+      return changed;
     },
   };
   return { repo, images };
@@ -93,8 +190,8 @@ function fakeStorage(overrides: Partial<UploadStorage> = {}) {
       calls.push(`create ${key}`);
       return 'upload-1';
     },
-    signPart: async (key, uploadId, partNumber) =>
-      `http://storage.test/${key}?part=${partNumber}&u=${uploadId}`,
+    signPart: async (key, uploadId, partNumber, md5) =>
+      `http://storage.test/${key}?part=${partNumber}&u=${uploadId}&md5=${md5}`,
     listParts: async (): Promise<PartInfo[]> => [{ partNumber: 1, etag: '"a"', size: 10 }],
     complete: async () => {
       calls.push('complete');
@@ -116,6 +213,7 @@ function fakeJobs(overrides: Partial<JobQueue> = {}) {
     processImage: async (imageId) => {
       queued.push(imageId);
     },
+    makeCopy: async () => {},
     ...overrides,
   };
   return { jobs, queued };
@@ -126,7 +224,13 @@ afterEach(async () => {
   await app.close();
 });
 
-function setup(options: { storage?: Partial<UploadStorage>; jobs?: Partial<JobQueue> } = {}) {
+function setup(
+  options: {
+    storage?: Partial<UploadStorage>;
+    jobs?: Partial<JobQueue>;
+    storageLimitBytes?: number;
+  } = {},
+) {
   const { repo, images } = memoryRepo();
   const { storage, calls } = fakeStorage(options.storage);
   const { jobs, queued } = fakeJobs(options.jobs);
@@ -136,9 +240,9 @@ function setup(options: { storage?: Partial<UploadStorage>; jobs?: Partial<JobQu
     checkDatabase: ok,
     checkStorage: ok,
     accounts,
-    uploads: { repo, storage, jobs },
+    uploads: { repo, storage, jobs, storageLimitBytes: options.storageLimitBytes },
   });
-  return { images, calls, queued };
+  return { images, calls, queued, repo };
 }
 
 /** Sends a request as a signed-in user (alice by default), or with no login when `user` is null. */
@@ -149,11 +253,11 @@ function send(
   return app.inject({ ...options, headers: user ? { 'x-test-user': user } : {} });
 }
 
-async function start(filename = 'IMG_0001.JPG', bytes = 1000) {
+async function start(filename = 'IMG_0001.JPG', bytes = 1000, extra: object = {}) {
   const response = await send({
     method: 'POST',
     url: '/uploads',
-    payload: { filename, bytes },
+    payload: { filename, bytes, ...extra },
   });
   return {
     response,
@@ -176,9 +280,16 @@ describe('POST /uploads', () => {
     expect(body.partCount).toBe(4);
   });
 
-  it('rejects HEIC and other files with a clear message', async () => {
+  it('accepts an iPhone HEIC photo', async () => {
+    setup();
+    const { response, body } = await start('IMG_0001.HEIC');
+    expect(response.statusCode).toBe(200);
+    expect(body.partCount).toBe(1);
+  });
+
+  it('rejects other files with a clear message', async () => {
     const { images } = setup();
-    const { response } = await start('IMG_0001.HEIC');
+    const { response } = await start('notes.png');
     expect(response.statusCode).toBe(400);
     expect(response.json().error).toContain('not supported yet');
     expect(images.size).toBe(0);
@@ -244,16 +355,51 @@ describe('POST /uploads', () => {
   });
 });
 
+describe('storage limit', () => {
+  it('refuses an upload that would take the studio past its storage limit', async () => {
+    setup({ storageLimitBytes: 1500 });
+    expect((await start('a.jpg', 1000)).response.statusCode).toBe(200);
+    const { response } = await start('b.jpg', 1000);
+    expect(response.statusCode).toBe(413);
+    expect(response.json().error).toMatch(/^Your studio has used/);
+  });
+});
+
 describe('signing and listing parts', () => {
   it('signs a part that belongs to the file', async () => {
     setup();
     const { body } = await start();
     const response = await send({
       method: 'GET',
-      url: `/uploads/${body.imageId}/parts/1/url`,
+      url: `/uploads/${body.imageId}/parts/1/url?md5=${MD5}`,
     });
     expect(response.statusCode).toBe(200);
     expect(response.json().url).toContain('part=1');
+  });
+
+  it('signs the part checksum into the address, and refuses a part without one', async () => {
+    setup();
+    const { body } = await start();
+    const signed = await send({
+      method: 'GET',
+      url: `/uploads/${body.imageId}/parts/1/url?md5=${MD5}`,
+    });
+    expect(signed.json().url).toContain(`md5=${MD5}`);
+    for (const query of ['', '?md5=nope']) {
+      const response = await send({
+        method: 'GET',
+        url: `/uploads/${body.imageId}/parts/1/url${query}`,
+      });
+      expect(response.statusCode).toBe(400);
+    }
+  });
+
+  it('hands out the address of a one-part file with the plan, when its checksum is given', async () => {
+    setup();
+    const { body } = await start('a.jpg', 1000, { firstPartMd5: MD5 });
+    expect((body as { firstPartUrl?: string }).firstPartUrl).toContain('part=1');
+    const big = await start('b.arw', UPLOAD_PART_SIZE + 1, { firstPartMd5: MD5 });
+    expect((big.body as { firstPartUrl?: string }).firstPartUrl).toBeUndefined();
   });
 
   it('refuses a part number outside the file', async () => {
@@ -261,7 +407,7 @@ describe('signing and listing parts', () => {
     const { body } = await start('a.jpg', 1000);
     const response = await send({
       method: 'GET',
-      url: `/uploads/${body.imageId}/parts/2/url`,
+      url: `/uploads/${body.imageId}/parts/2/url?md5=${MD5}`,
     });
     expect(response.statusCode).toBe(400);
   });
@@ -470,6 +616,82 @@ describe('GET /images: preview state and addresses', () => {
   });
 });
 
+describe('GET /images', () => {
+  async function uploaded(name: string) {
+    const { body } = await start(name, 1000);
+    await send({
+      method: 'POST',
+      url: `/uploads/${body.imageId}/complete`,
+      payload: { parts: [{ partNumber: 1, etag: '"a"' }] },
+    });
+    return body.imageId;
+  }
+  const names = (response: { json(): { items: { originalFilename: string }[] } }) =>
+    response.json().items.map((item) => item.originalFilename);
+
+  it('hands the library out a page at a time, newest first, with counts over all of it', async () => {
+    setup();
+    for (let index = 0; index < IMAGE_PAGE_SIZE + 2; index++) await uploaded(`p${index}.jpg`);
+    const first = await send({ method: 'GET', url: '/images' });
+    expect(first.json().items).toHaveLength(IMAGE_PAGE_SIZE);
+    expect(names(first)[0]).toBe(`p${IMAGE_PAGE_SIZE + 1}.jpg`);
+    expect(first.json().counts).toMatchObject({
+      all: IMAGE_PAGE_SIZE + 2,
+      processing: IMAGE_PAGE_SIZE + 2,
+    });
+    const cursor = first.json().nextCursor as string;
+    const second = await send({ method: 'GET', url: `/images?cursor=${cursor}` });
+    expect(names(second)).toEqual(['p1.jpg', 'p0.jpg']);
+    expect(second.json().nextCursor).toBeNull();
+  });
+
+  it('filters by what needs attention, and refuses an unknown filter or page', async () => {
+    const { images } = setup();
+    await uploaded('fine.jpg');
+    const broken = await uploaded('broken.jpg');
+    images.get(broken)!.worker = { processedAt: new Date(), processingError: 'No preview' };
+    expect(names(await send({ method: 'GET', url: '/images?view=attention' }))).toEqual([
+      'broken.jpg',
+    ]);
+    expect((await send({ method: 'GET', url: '/images?view=nope' })).statusCode).toBe(400);
+    expect((await send({ method: 'GET', url: '/images?cursor=bad' })).statusCode).toBe(400);
+  });
+
+  it('looks up chosen photos by id, only from this studio', async () => {
+    setup();
+    const mine = await uploaded('mine.jpg');
+    await uploaded('other.jpg');
+    const response = await send({ method: 'GET', url: `/images?ids=${mine},not-an-id` });
+    expect(names(response)).toEqual(['mine.jpg']);
+    expect((await send({ method: 'GET', url: `/images?ids=${mine}` }, 'bob')).json().items).toEqual(
+      [],
+    );
+  });
+
+  it('keeps deleted photos in Recently deleted, where they can be restored', async () => {
+    setup();
+    const id = await uploaded('oops.jpg');
+    await send({ method: 'POST', url: '/images/delete', payload: { imageIds: [id] } });
+    const deleted = await send({ method: 'GET', url: '/images?view=deleted' });
+    expect(names(deleted)).toEqual(['oops.jpg']);
+    expect(deleted.json().items[0].deletedAt).not.toBeNull();
+    expect(deleted.json().counts).toMatchObject({ all: 0, deleted: 1 });
+
+    expect(
+      (
+        await send({ method: 'POST', url: '/images/restore', payload: { imageIds: [id] } }, 'bob')
+      ).json(),
+    ).toEqual({ restored: 0 });
+    const restored = await send({
+      method: 'POST',
+      url: '/images/restore',
+      payload: { imageIds: [id] },
+    });
+    expect(restored.json()).toEqual({ restored: 1 });
+    expect(names(await send({ method: 'GET', url: '/images' }))).toEqual(['oops.jpg']);
+  });
+});
+
 describe('POST /images/delete', () => {
   async function uploaded(name = 'a.jpg') {
     const { body } = await start(name, 1000);
@@ -496,6 +718,15 @@ describe('POST /images/delete', () => {
     ).toEqual(['b.jpg']);
   });
 
+  it('lets only the studio owner delete; a member gets 403 and the photo stays', async () => {
+    setup();
+    const id = await uploaded();
+    const response = await remove([id], 'dave');
+    expect(response.statusCode).toBe(403);
+    expect(response.json()).toEqual({ error: 'Only the studio owner can do this.' });
+    expect((await send({ method: 'GET', url: '/images' })).json().items).toHaveLength(1);
+  });
+
   it('counts a photo once, even when it is named twice or deleted again', async () => {
     setup();
     const id = await uploaded();
@@ -503,11 +734,29 @@ describe('POST /images/delete', () => {
     expect((await remove([id])).json()).toEqual({ deleted: 0 });
   });
 
-  it('leaves photos that are still uploading alone', async () => {
-    setup();
+  it('deletes an unfinished upload and frees its parts in storage', async () => {
+    const { calls, images } = setup();
     const { body } = await start();
-    expect((await remove([body.imageId])).json()).toEqual({ deleted: 0 });
-    expect((await send({ method: 'GET', url: '/images' })).json().items).toHaveLength(1);
+    expect((await remove([body.imageId])).json()).toEqual({ deleted: 1 });
+    expect(calls).toContain('abort');
+    expect(images.get(body.imageId)).toMatchObject({ status: 'FAILED', uploadId: null });
+    expect((await send({ method: 'GET', url: '/images' })).json().items).toHaveLength(0);
+    const parts = await send({ method: 'GET', url: `/uploads/${body.imageId}/parts` });
+    expect(parts.statusCode).toBe(404);
+  });
+
+  it('still deletes an unfinished upload when storage cannot abort it', async () => {
+    setup({
+      storage: {
+        abort: async () => {
+          throw new Error('storage is down');
+        },
+      },
+    });
+    const { body } = await start();
+    const response = await remove([body.imageId]);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ deleted: 1 });
   });
 
   it('deletes a cancelled upload', async () => {
@@ -545,7 +794,7 @@ describe('studios cannot see each other', () => {
     const id = body.imageId;
     const attempts = [
       send({ method: 'GET', url: `/uploads/${id}/parts` }, 'bob'),
-      send({ method: 'GET', url: `/uploads/${id}/parts/1/url` }, 'bob'),
+      send({ method: 'GET', url: `/uploads/${id}/parts/1/url?md5=${MD5}` }, 'bob'),
       send(
         {
           method: 'POST',
@@ -574,12 +823,51 @@ describe('studios cannot see each other', () => {
       { method: 'GET', url: '/images' },
       { method: 'POST', url: '/uploads', payload: { filename: 'a.jpg', bytes: 10 } },
       { method: 'GET', url: `/uploads/${id}/parts` },
-      { method: 'GET', url: `/uploads/${id}/parts/1/url` },
+      { method: 'GET', url: `/uploads/${id}/parts/1/url?md5=${MD5}` },
       { method: 'POST', url: `/uploads/${id}/complete`, payload: { parts: [] } },
       { method: 'DELETE', url: `/uploads/${id}` },
     ] as const;
     for (const route of routes) {
       expect((await send(route, null)).statusCode, `${route.method} ${route.url}`).toBe(401);
     }
+  });
+});
+
+describe('tags', () => {
+  it('puts a tag on photos, lists it with its count, filters by it and takes it off', async () => {
+    const { repo } = setup();
+    const photo = (companyId: string, originalFilename: string) =>
+      repo.createImage({ companyId, originalFilename, kind: 'JPEG' });
+    const a = await photo('studio-alice', 'a.jpg');
+    await photo('studio-alice', 'b.jpg');
+    const other = await photo('studio-bob', 'c.jpg');
+
+    const tagged = await send({
+      method: 'POST',
+      url: '/images/tag',
+      payload: { imageIds: [a, other], name: '  first   look ' },
+    });
+    expect(tagged.json()).toEqual({ changed: 1 });
+
+    const tags = await send({ method: 'GET', url: '/tags' });
+    expect(tags.json()).toEqual({ tags: [{ name: 'first look', count: 1 }] });
+
+    const list = await send({ method: 'GET', url: '/images?tag=First%20look' });
+    expect(list.json().items.map((item: { id: string }) => item.id)).toEqual([a]);
+    expect(list.json().items[0].tags).toEqual(['first look']);
+
+    const untagged = await send({
+      method: 'POST',
+      url: '/images/untag',
+      payload: { imageIds: [a], name: 'first look' },
+    });
+    expect(untagged.json()).toEqual({ changed: 1 });
+
+    const blank = await send({
+      method: 'POST',
+      url: '/images/tag',
+      payload: { imageIds: [a], name: '  ' },
+    });
+    expect(blank.statusCode).toBe(400);
   });
 });

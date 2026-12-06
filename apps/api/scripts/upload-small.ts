@@ -1,4 +1,5 @@
 // Uploads one small file (under one 32 MiB part) through the API, the way the browser does.
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { UPLOAD_PART_SIZE, type ImageSummary } from '@shotroom/shared';
@@ -9,6 +10,9 @@ async function json<T>(response: Response): Promise<T> {
   if (!response.ok) throw new Error(`${response.status} ${body.error ?? response.statusText}`);
   return body;
 }
+
+/** The MD5 of some bytes in base64: storage checks each part against it (Content-MD5). */
+export const md5 = (bytes: Buffer | string) => createHash('md5').update(bytes).digest('base64');
 
 /** Uploads the file and returns the id of the new photo. */
 export async function uploadSmallFile(client: Client, path: string): Promise<string> {
@@ -21,10 +25,11 @@ export async function uploadSmallFile(client: Client, path: string): Promise<str
       body: JSON.stringify({ filename: basename(path), bytes: body.length }),
     }),
   );
+  const checksum = md5(body);
   const { url } = await json<{ url: string }>(
-    await client.call(`/uploads/${plan.imageId}/parts/1/url`),
+    await client.call(`/uploads/${plan.imageId}/parts/1/url?md5=${encodeURIComponent(checksum)}`),
   );
-  const put = await fetch(url, { method: 'PUT', body });
+  const put = await fetch(url, { method: 'PUT', body, headers: { 'content-md5': checksum } });
   const etag = put.headers.get('etag');
   if (!put.ok || !etag) throw new Error(`storage refused the part: ${put.status}`);
   await json(

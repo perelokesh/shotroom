@@ -28,7 +28,7 @@ export function StudioForm({ onDone }: { onDone: () => void }) {
     >
       <h2 id="studio-heading">Name your studio</h2>
       <p className="muted">
-        Photos you upload belong to your studio. You can change the name later.
+        Photos you upload belong to your studio. Clients see this name on their galleries.
       </p>
       <label className="field">
         Studio name

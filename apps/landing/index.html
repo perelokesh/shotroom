@@ -11,9 +11,117 @@
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
+    <header class="nav">
+      <a class="logo" href="/">Shotroom</a>
+      <nav aria-label="Main">
+        <a href="#how">How it works</a>
+        <a href="#originals">Originals</a>
+        <a class="sign-in" href="%VITE_APP_URL%">Sign in</a>
+      </nav>
+    </header>
+
     <main>
-      <h1>Deliver every photo exactly as you shot it.</h1>
-      <p>Landing page placeholder. The full design is built in a later stage.</p>
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-text">
+          <h1 id="hero-title">Deliver every photo exactly as you shot it</h1>
+          <p class="lede">
+            Upload a shoot from the browser, RAW files included. Send your client one private link.
+            They pick favourites and download in the quality they need, and you see who chose what.
+          </p>
+          <div class="actions">
+            <a class="button" href="%VITE_APP_URL%">Start your studio</a>
+            <a class="text-link" href="#how">How it works</a>
+          </div>
+        </div>
+        <figure class="hero-shot" aria-label="What a studio sees for one link">
+          <div class="shot-head">
+            <span class="shot-title">Priya &amp; Arjun, wedding</span>
+            <span class="shot-meta"
+              >412 photos · 38 likes · 61 downloads · Open until 12 March</span
+            >
+          </div>
+          <ul class="shot-people">
+            <li>
+              <span class="shot-name">Priya Raman</span>
+              <span class="shot-when">Today</span>
+              <span class="shot-what shot-likes"
+                >Liked 24 photos, among them DSC_0412.NEF, DSC_0419.NEF</span
+              >
+              <span class="shot-what">41 downloads, full-size JPEG</span>
+            </li>
+            <li>
+              <span class="shot-name">Arjun Mehta</span>
+              <span class="shot-when">Yesterday</span>
+              <span class="shot-what shot-likes">Liked 11 photos, among them DSC_0388.NEF</span>
+              <span class="shot-what">20 downloads, web size</span>
+            </li>
+            <li>
+              <span class="shot-name">Lakshmi Raman</span>
+              <span class="shot-when">3 March</span>
+              <span class="shot-what shot-likes"
+                >Liked DSC_0501.NEF, DSC_0502.NEF, DSC_0577.NEF</span
+              >
+            </li>
+          </ul>
+        </figure>
+      </section>
+
+      <section id="how" class="steps" aria-labelledby="how-title">
+        <h2 id="how-title">How it works</h2>
+        <ol>
+          <li>
+            <h3>Upload the shoot</h3>
+            <p>
+              Drop in a folder of JPEG, HEIC or RAW files up to 1 GB each. Large files go in parts
+              and pick up where they stopped if the connection drops.
+            </p>
+          </li>
+          <li>
+            <h3>Share one link</h3>
+            <p>
+              Choose the photos, name the gallery and decide what the client may download. Links end
+              on a date you set, or the moment you turn them off.
+            </p>
+          </li>
+          <li>
+            <h3>See the favourites</h3>
+            <p>
+              Clients like photos without making an account. They leave their name once, and every
+              heart and download shows up under their name in your studio.
+            </p>
+          </li>
+        </ol>
+      </section>
+
+      <section id="originals" class="originals" aria-labelledby="originals-title">
+        <h2 id="originals-title">Your originals stay untouched</h2>
+        <div class="originals-grid">
+          <p>
+            The file you upload is the file your client downloads, byte for byte. Each original is
+            checked against its SHA-256 fingerprint, so a damaged upload is caught before anyone
+            sees it.
+          </p>
+          <dl>
+            <div>
+              <dt>Original</dt>
+              <dd>The file as it left your camera or editor</dd>
+            </div>
+            <div>
+              <dt>Full-size JPEG</dt>
+              <dd>Every pixel, made from RAW files for clients without RAW software</dd>
+            </div>
+            <div>
+              <dt>Web copy</dt>
+              <dd>3200 px on the long side, for screens and social media</dd>
+            </div>
+          </dl>
+        </div>
+      </section>
     </main>
+
+    <footer class="footer">
+      <span>Shotroom</span>
+      <a href="%VITE_APP_URL%">Sign in</a>
+    </footer>
   </body>
 </html>

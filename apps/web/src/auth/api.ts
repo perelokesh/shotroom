@@ -25,6 +25,7 @@ const MESSAGES: Record<string, string> = {
   PASSWORD_TOO_LONG: 'The password is too long. Use at most 128 characters.',
   INVALID_EMAIL: 'Enter a valid email address.',
   VALIDATION_ERROR: 'Check the details and try again.',
+  INVALID_TOKEN: 'This link has expired or was already used. Ask for a new one.',
 };
 
 async function readError(response: Response): Promise<ApiError> {
@@ -74,6 +75,18 @@ export async function signIn(input: { email: string; password: string }) {
 
 export async function signOut() {
   await post('/auth/sign-out', {});
+}
+
+/** Sends a link to choose a new password. The answer is the same whether the account exists or not. */
+export async function requestPasswordReset(email: string) {
+  await post('/auth/request-password-reset', {
+    email,
+    redirectTo: `${window.location.origin}/reset-password`,
+  });
+}
+
+export async function resetPassword(token: string, newPassword: string) {
+  await post('/auth/reset-password', { token, newPassword });
 }
 
 export async function createStudio(name: string): Promise<CreateStudioResponse> {

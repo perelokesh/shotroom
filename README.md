@@ -6,19 +6,19 @@ Photo sharing and CRM for photographers. Studios upload RAW, JPEG and HEIC photo
 
 ## What is in the repository
 
-| Folder             | What it is                                                                           |
-| ------------------ | ------------------------------------------------------------------------------------ |
-| `apps/api`         | Fastify API (TypeScript). Signs uploads, serves the admin and client apps            |
-| `apps/worker`      | Background jobs with pg-boss: previews, JPEG and web copies, ZIP files               |
-| `apps/web`         | React + Vite app: the studio's admin screens and the client gallery                  |
-| `apps/landing`     | The public marketing page (static)                                                   |
-| `packages/db`      | Prisma 7 schema, migrations and the database client                                  |
-| `packages/shared`  | Zod schemas and types used by both the API and the web app                           |
-| `packages/storage` | S3-compatible storage client and storage key rules                                   |
-| `packages/config`  | Reads and checks environment variables once, for every app                           |
-| `infra/`           | Config for local Docker services                                                     |
-| `docs/`            | How we work: workflow, environments, security, operations. Start at `docs/README.md` |
-| `docs/adr/`        | Architecture decision records: why we chose what we chose                            |
+| Folder             | What it is                                                                                         |
+| ------------------ | -------------------------------------------------------------------------------------------------- |
+| `apps/api`         | Fastify API (TypeScript). Signs uploads, serves the admin and client apps                          |
+| `apps/worker`      | Background jobs with pg-boss: previews, JPEG and web copies, ZIP files                             |
+| `apps/web`         | React + Vite app: the studio's screens (`/`, `/links`, `/clients`) and the client gallery (`/s/…`) |
+| `apps/landing`     | The public marketing page (static)                                                                 |
+| `packages/db`      | Prisma 7 schema, migrations and the database client                                                |
+| `packages/shared`  | Zod schemas and types used by both the API and the web app                                         |
+| `packages/storage` | S3-compatible storage client and storage key rules                                                 |
+| `packages/config`  | Reads and checks environment variables once, for every app                                         |
+| `infra/`           | Config for local Docker services                                                                   |
+| `docs/`            | How we work: workflow, environments, security, operations. Start at `docs/README.md`               |
+| `docs/adr/`        | Architecture decision records: why we chose what we chose                                          |
 
 ## First-time setup (macOS)
 
@@ -29,13 +29,14 @@ corepack enable
 pnpm install
 cp .env.example .env
 printf 'BETTER_AUTH_SECRET=%s\n' "$(openssl rand -base64 32)" >> .env   # signs logins; keep it private
-pnpm services:up        # PostgreSQL and S3-compatible storage in Docker
+pnpm services:up        # PostgreSQL, S3-compatible storage and Mailpit in Docker
 pnpm storage:setup      # lets the web app send files straight to storage (once)
-pnpm db:migrate         # first time: name it "init"
+pnpm db:migrate         # applies the migrations
 pnpm dev                # api :3000, web :5173, landing :5174, worker
+pnpm db:seed            # optional: a demo studio with sample photos (sign-in in apps/api/scripts/seed-demo.ts)
 ```
 
-Open http://localhost:5173. It shows whether the database and storage are reachable, and lets you upload JPEG and RAW photos. Create an account, name your studio, and the uploads belong to it. Photos get a preview and thumbnail a few seconds after upload; that is the worker's job, and it needs `perl` (already on macOS and most Linux). `pnpm verify:processing` checks it end to end while `pnpm dev` is running. Run `pnpm services:reset` and you must run `pnpm storage:setup` and `pnpm db:migrate` again.
+Open http://localhost:5173. It shows whether the database and storage are reachable, and lets you upload JPEG, HEIC and RAW photos. Create an account, name your studio, and the uploads belong to it. Photos get a preview and thumbnail a few seconds after upload; that is the worker's job, and it needs `perl` (already on macOS and most Linux). `pnpm verify:processing` checks it end to end while `pnpm dev` is running. Run `pnpm services:reset` and you must run `pnpm storage:setup` and `pnpm db:migrate` again.
 
 ## Everyday commands
 
@@ -50,6 +51,8 @@ Open http://localhost:5173. It shows whether the database and storage are reacha
 | `pnpm services:up` / `down` | Start or stop Docker services                      |
 | `pnpm services:reset`       | Stop and delete local database and storage data    |
 | `pnpm db:migrate`           | Create and apply a database migration              |
+| `pnpm db:check`             | Check the migrations match `schema.prisma`         |
+| `pnpm db:seed`              | Demo studio with sample photos                     |
 | `pnpm db:studio`            | Browse the database in the browser                 |
 | `pnpm storage:setup`        | Allow browser uploads to the local bucket          |
 | `pnpm storage:check`        | Prove the storage setup works end to end           |
@@ -57,6 +60,10 @@ Open http://localhost:5173. It shows whether the database and storage are reacha
 | `pnpm verify:auth`          | Check login and that studios cannot see each other |
 | `pnpm verify:processing`    | Upload test photos and check previews and hashes   |
 | `pnpm verify:delete`        | Check that deleting photos works, per studio only  |
+| `pnpm verify:unfinished`    | Check that unfinished uploads never get stuck      |
+| `pnpm verify:sharing`       | Check share links, client gallery and downloads    |
+| `pnpm verify`               | All six verify scripts, one after another          |
+| `pnpm e2e`                  | Browser test of the main flow (needs `pnpm dev`)   |
 
 ## Local services
 
@@ -64,10 +71,11 @@ Open http://localhost:5173. It shows whether the database and storage are reacha
 | ------------- | ----------------------- | --------------------------------------------------- |
 | PostgreSQL 17 | `localhost:5433`        | Port 5433 so it does not clash with a local install |
 | S3 storage    | `http://localhost:8333` | SeaweedFS; creates the bucket named in `S3_BUCKET`  |
+| Mailpit       | `http://localhost:8025` | Catches account email (password reset, confirm)     |
 
 ## Checks on GitHub
 
-Every pull request runs lint, format, type check, tests, build and a secret scan on GitHub Actions. The check named `ci-ok` is the one that matters. How it works, how to read a failure and how secrets are handled: [docs/ci.md](docs/ci.md).
+Every pull request runs lint, format, type check, tests, build and a secret scan on GitHub Actions, and an Integration job that runs the migrations, the verify scripts and the browser test against real services. The check named `ci-ok` is the one that matters. How it works, how to read a failure and how secrets are handled: [docs/ci.md](docs/ci.md).
 
 ## How we work
 

@@ -21,7 +21,7 @@ services:
 
   # S3-compatible storage. "mini" runs everything in one container and creates the bucket.
   storage:
-    image: chrislusf/seaweedfs:latest
+    image: chrislusf/seaweedfs:4.56
     restart: unless-stopped
     command: mini -dir=/data -s3.config=/etc/seaweedfs/s3.json -bucket=${S3_BUCKET:-shotroom-dev}
     ports:
@@ -29,6 +29,14 @@ services:
     volumes:
       - storage-data:/data
       - ./infra/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+
+  # Catches every email the apps send and shows it at http://localhost:8025. Nothing is delivered.
+  mail:
+    image: axllent/mailpit:v1.27
+    restart: unless-stopped
+    ports:
+      - '1025:1025'
+      - '8025:8025'
 
 volumes:
   postgres-data:

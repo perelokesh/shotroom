@@ -1,13 +1,21 @@
 import { loadEnv } from '@shotroom/config';
 import { createPrismaClient } from '@shotroom/db';
-import { PROCESS_IMAGE_QUEUE, PROCESS_IMAGE_QUEUE_OPTIONS } from '@shotroom/shared';
+import {
+  MAKE_COPY_QUEUE,
+  MAKE_COPY_QUEUE_OPTIONS,
+  PROCESS_IMAGE_QUEUE,
+  PROCESS_IMAGE_QUEUE_OPTIONS,
+} from '@shotroom/shared';
 import { assertBucketReachable, createStorageClient, createUploadStorage } from '@shotroom/storage';
 import { PgBoss } from 'pg-boss';
 import { createPrismaStudioRepo } from './accounts';
 import { buildApp } from './app';
 import { createAuth, toAuthPort } from './auth';
+import { createSmtpMailer } from './mail';
 import { createPrismaImageRepo } from './images';
 import { createJobQueue } from './jobs';
+import { createShareTokens } from './share-tokens';
+import { createPrismaShareRepo } from './shares';
 
 const env = loadEnv();
 const prisma = createPrismaClient(env.DATABASE_URL);
@@ -33,6 +41,14 @@ const boss = new PgBoss({
 boss.on('error', (error) => console.error('[api] queue error', error));
 await boss.start();
 await boss.createQueue(PROCESS_IMAGE_QUEUE, PROCESS_IMAGE_QUEUE_OPTIONS);
+await boss.createQueue(MAKE_COPY_QUEUE, MAKE_COPY_QUEUE_OPTIONS);
+
+const uploadStorage = createUploadStorage({
+  client: storage,
+  signingClient: signingStorage,
+  bucket: env.S3_BUCKET,
+});
+const jobs = createJobQueue(boss);
 
 const app = buildApp({
   env,
@@ -42,18 +58,27 @@ const app = buildApp({
   checkStorage: () => assertBucketReachable(storage, env.S3_BUCKET),
   accounts: {
     auth: toAuthPort(
-      createAuth({ prisma, secret: env.BETTER_AUTH_SECRET, webOrigin: env.WEB_ORIGIN }),
+      createAuth({
+        prisma,
+        secret: env.BETTER_AUTH_SECRET,
+        webOrigin: env.WEB_ORIGIN,
+        mailer: createSmtpMailer(env.SMTP_URL, env.MAIL_FROM),
+        log: (message, error) => app.log.error({ err: error }, message),
+      }),
     ),
     studios: createPrismaStudioRepo(prisma),
   },
   uploads: {
     repo: createPrismaImageRepo(prisma),
-    storage: createUploadStorage({
-      client: storage,
-      signingClient: signingStorage,
-      bucket: env.S3_BUCKET,
-    }),
-    jobs: createJobQueue(boss),
+    storage: uploadStorage,
+    jobs,
+    storageLimitBytes: env.STUDIO_STORAGE_LIMIT_GB * 1e9,
+  },
+  shares: {
+    repo: createPrismaShareRepo(prisma),
+    tokens: createShareTokens(env.BETTER_AUTH_SECRET),
+    storage: uploadStorage,
+    jobs,
   },
 });
 

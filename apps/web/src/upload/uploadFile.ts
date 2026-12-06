@@ -1,15 +1,21 @@
+import SparkMD5 from 'spark-md5';
 import {
   createUploadResponseSchema,
+  UPLOAD_PART_SIZE,
   listPartsResponseSchema,
   signPartResponseSchema,
   type CreateUploadResponse,
   type UploadedPart,
 } from '@shotroom/shared';
 
-/** Sends one slice of a file to a signed address and returns the ETag storage answers with. */
+/**
+ * Sends one slice of a file to a signed address, with its MD5 as Content-MD5, and returns the ETag
+ * storage answers with.
+ */
 export type PutPart = (
   url: string,
   body: Blob,
+  md5: string,
   onProgress: (loadedBytes: number) => void,
   signal: AbortSignal,
 ) => Promise<string>;
@@ -32,6 +38,16 @@ export interface UploadHooks {
 
 const API = '/api';
 
+/** The API refused a step of the upload. `status` tells a stale plan (404, 409) from other trouble. */
+export class UploadRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 async function readJson(response: Response): Promise<unknown> {
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
@@ -39,20 +55,33 @@ async function readJson(response: Response): Promise<unknown> {
       body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
         ? body.error
         : `The server answered ${response.status}.`;
-    throw new Error(message);
+    throw new UploadRequestError(message, response.status);
   }
   return body;
 }
 
-/** Step 1: ask the API to start an upload. Nothing is sent to storage yet. */
+/**
+ * The MD5 of a slice, in base64, as storage expects it in Content-MD5. Storage checks every part
+ * against it, so a part damaged on the way is refused instead of stored.
+ */
+export async function md5Of(blob: Blob): Promise<string> {
+  const raw = SparkMD5.ArrayBuffer.hash(await blob.arrayBuffer(), true);
+  return btoa(raw);
+}
+
+/**
+ * Step 1: ask the API to start an upload. Nothing is sent to storage yet. For a file that fits in one
+ * part, its checksum goes along and the answer already holds the address to send it to.
+ */
 export async function createUpload(
   file: File,
   fetchApi: typeof fetch = fetch,
 ): Promise<CreateUploadResponse> {
+  const firstPartMd5 = file.size <= UPLOAD_PART_SIZE ? await md5Of(file) : undefined;
   const response = await fetchApi(`${API}/uploads`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ filename: file.name, bytes: file.size }),
+    body: JSON.stringify({ filename: file.name, bytes: file.size, firstPartMd5 }),
   });
   return createUploadResponseSchema.parse(await readJson(response));
 }
@@ -80,9 +109,13 @@ export async function sendFile(
     hooks.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const { signal } = hooks;
 
-  const existing = listPartsResponseSchema.parse(
-    await readJson(await fetchApi(`${API}/uploads/${plan.imageId}/parts`, { signal })),
-  );
+  // A plan that came with its part address was just made: storage has nothing yet, no need to ask.
+  let firstPartUrl = plan.firstPartUrl;
+  const existing = firstPartUrl
+    ? { parts: [] }
+    : listPartsResponseSchema.parse(
+        await readJson(await fetchApi(`${API}/uploads/${plan.imageId}/parts`, { signal })),
+      );
   const done = new Map<number, string>(existing.parts.map((part) => [part.partNumber, part.etag]));
 
   const sizeOfPart = (partNumber: number) =>
@@ -99,17 +132,27 @@ export async function sendFile(
   async function sendPart(partNumber: number) {
     const start = (partNumber - 1) * plan.partSize;
     const body = file.slice(start, start + sizeOfPart(partNumber));
+    const md5 = await md5Of(body);
     for (let attempt = 0; ; attempt++) {
       try {
-        // A fresh address every try: an address that has expired would fail every retry.
-        const { url } = signPartResponseSchema.parse(
-          await readJson(
-            await fetchApi(`${API}/uploads/${plan.imageId}/parts/${partNumber}/url`, { signal }),
-          ),
-        );
+        // A fresh address every try (an address that has expired would fail every retry), except
+        // the one that came with a new plan.
+        const given = partNumber === 1 && attempt === 0 ? firstPartUrl : undefined;
+        firstPartUrl = undefined;
+        const url =
+          given ??
+          signPartResponseSchema.parse(
+            await readJson(
+              await fetchApi(
+                `${API}/uploads/${plan.imageId}/parts/${partNumber}/url?md5=${encodeURIComponent(md5)}`,
+                { signal },
+              ),
+            ),
+          ).url;
         const etag = await putPart(
           url,
           body,
+          md5,
           (loaded) => {
             inFlight.set(partNumber, loaded);
             report();
@@ -156,10 +199,11 @@ export async function sendFile(
 }
 
 /** Sends a slice with XMLHttpRequest so the browser can tell us how far it got. */
-export const putPartWithXhr: PutPart = (url, body, onProgress, signal) =>
+export const putPartWithXhr: PutPart = (url, body, md5, onProgress, signal) =>
   new Promise<string>((resolve, reject) => {
     const request = new XMLHttpRequest();
     request.open('PUT', url);
+    request.setRequestHeader('Content-MD5', md5);
     request.upload.onprogress = (event) => onProgress(event.loaded);
     request.onload = () => {
       // Storage sends the ETag back in a header. The browser can only read it when
@@ -168,7 +212,9 @@ export const putPartWithXhr: PutPart = (url, body, onProgress, signal) =>
       if (request.status >= 200 && request.status < 300 && etag) resolve(etag);
       else if (request.status >= 200 && request.status < 300)
         reject(new Error('Storage did not share the part checksum. Run "pnpm storage:setup".'));
-      else reject(new Error(`Storage answered ${request.status}.`));
+      else if (request.status === 400 && request.responseText.includes('BadDigest'))
+        reject(new Error('Part of the file was damaged on the way. Try again'));
+      else reject(new Error(`Storage answered ${request.status}`));
     };
     request.onerror = () => reject(new Error('The connection to storage was lost.'));
     request.onabort = () => reject(new DOMException('Upload cancelled', 'AbortError'));

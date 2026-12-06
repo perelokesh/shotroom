@@ -22,6 +22,11 @@ const part1 = randomBytes(5 * 1024 * 1024);
 const part2 = randomBytes(1234);
 const expected = createHash('sha256').update(part1).update(part2).digest('hex');
 
+/** The Content-MD5 of a part, which storage checks against what arrives. */
+function md5(body: Uint8Array): string {
+  return createHash('md5').update(body).digest('base64');
+}
+
 let failed = false;
 function step(ok: boolean, message: string) {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${message}`);
@@ -34,7 +39,7 @@ try {
   step(true, 'started a multipart upload');
 
   // Browsers ask for permission first. Check that storage answers for the web app's address.
-  const firstUrl = await storage.signPart(key, uploadId, 1);
+  const firstUrl = await storage.signPart(key, uploadId, 1, md5(part1));
   const preflight = await fetch(firstUrl, {
     method: 'OPTIONS',
     headers: { Origin: env.WEB_ORIGIN, 'Access-Control-Request-Method': 'PUT' },
@@ -47,8 +52,12 @@ try {
 
   const etags: string[] = [];
   for (const [index, body] of [part1, part2].entries()) {
-    const url = await storage.signPart(key, uploadId, index + 1);
-    const response = await fetch(url, { method: 'PUT', body });
+    const url = await storage.signPart(key, uploadId, index + 1, md5(body));
+    const response = await fetch(url, {
+      method: 'PUT',
+      body,
+      headers: { 'content-md5': md5(body) },
+    });
     const etag = response.headers.get('etag');
     step(response.ok && etag !== null, `sent part ${index + 1} to its signed address`);
     etags.push(etag ?? '');

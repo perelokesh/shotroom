@@ -26,7 +26,7 @@ afterEach(async () => {
 
 describe('downloadToFile', () => {
   it('writes the file and returns its size and SHA-256 in one pass', async () => {
-    folder = await mkdtemp(join(tmpdir(), 'shootroom-test-'));
+    folder = await mkdtemp(join(tmpdir(), 'shotroom-test-'));
     const parts = [Buffer.from('first part, '), Buffer.from('second part')];
     const { client } = fakeClient({ Body: Readable.from(parts) });
     const path = join(folder, 'copy.bin');
@@ -40,7 +40,7 @@ describe('downloadToFile', () => {
   });
 
   it('fails clearly when storage sends no data', async () => {
-    folder = await mkdtemp(join(tmpdir(), 'shootroom-test-'));
+    folder = await mkdtemp(join(tmpdir(), 'shotroom-test-'));
     const { client } = fakeClient({});
     await expect(downloadToFile(client, 'b', 'k', join(folder, 'x'))).rejects.toThrow('no data');
   });

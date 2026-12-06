@@ -25,3 +25,29 @@ export type ProcessImageJob = z.infer<typeof processImageJobSchema>;
 /** The longest side of the two copies the worker makes, in pixels. Smaller originals are not enlarged. */
 export const PREVIEW_MAX_EDGE = 2048;
 export const THUMBNAIL_MAX_EDGE = 480;
+/**
+ * The grid image of the client gallery: sharp in a column up to about 360 px wide on a 2x screen
+ * (a portrait is 720 px wide), and a fraction of the preview's weight.
+ */
+export const GRID_MAX_EDGE = 1080;
+export const GRID_QUALITY = 82;
+
+/**
+ * The queue for download copies. A copy is made the first time someone asks for it, then kept.
+ * One job per photo and kind of copy.
+ */
+export const MAKE_COPY_QUEUE = 'make-copy';
+
+export const MAKE_COPY_QUEUE_OPTIONS = { ...PROCESS_IMAGE_QUEUE_OPTIONS } as const;
+
+export const makeCopyJobSchema = z.object({
+  imageId: z.string().uuid(),
+  kind: z.enum(['JPEG_COPY', 'WEB_COPY', 'GRID']),
+});
+export type MakeCopyJob = z.infer<typeof makeCopyJobSchema>;
+
+/** JPEG quality of the full-size download copy. High enough that a print shows no difference. */
+export const JPEG_COPY_QUALITY = 90;
+/** Longest side and JPEG quality of the web copy. */
+export const WEB_COPY_MAX_EDGE = 3200;
+export const WEB_COPY_QUALITY = 85;

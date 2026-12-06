@@ -29,3 +29,7 @@ pnpm-debug.log*
 
 # local scratch
 .tmp/
+
+# Playwright
+apps/web/test-results/
+apps/web/playwright-report/

@@ -1,0 +1,626 @@
+import { randomUUID } from 'node:crypto';
+import type { DownloadQuality } from '@shotroom/shared';
+import type { UploadStorage } from '@shotroom/storage';
+import { afterEach, describe, expect, it } from 'vitest';
+import { buildApp } from './app';
+import type { JobQueue } from './jobs';
+import { PUBLIC_REQUESTS_PER_MINUTE, copyFilename } from './share-routes';
+import { createShareTokens } from './share-tokens';
+import type { DownloadSource, ShareRepo, ShareRow } from './shares';
+import { fakeAccounts } from './test-doubles';
+
+const env = { NODE_ENV: 'test' as const, WEB_ORIGIN: 'http://localhost:5173' };
+const ok = async () => {};
+const tokens = createShareTokens('a-secret-of-at-least-thirty-two-characters!!');
+const START = new Date('2026-12-05T10:00:00Z');
+
+interface Photo {
+  id: string;
+  companyId: string;
+  filename: string;
+  deleted: boolean;
+  status: 'UPLOADING' | 'UPLOADED' | 'FAILED';
+  hasPreview: boolean;
+  /** False for a photo processed before grid images existed. */
+  hasGrid?: boolean;
+  copies: DownloadSource['copies'];
+}
+
+/** The rules of the real repo, kept in memory: only the link's own, visible photos. */
+function memoryShares(photos: Photo[]) {
+  const links = new Map<string, ShareRow & { companyId: string; imageIds: string[] }>();
+  const likes = new Set<string>();
+  const people = new Map<string, { name: string; email: string | null }>();
+  const downloaded: { shareLinkId: string; imageId: string; visitorId: string | null }[] = [];
+  const usable = (photo: Photo | undefined, companyId: string): photo is Photo =>
+    !!photo && photo.companyId === companyId && !photo.deleted && photo.status === 'UPLOADED';
+  const byId = (id: string) => photos.find((photo) => photo.id === id);
+  const source = (photo: Photo): DownloadSource => ({
+    imageId: photo.id,
+    filename: photo.filename,
+    originalKey: `orig/${photo.id}`,
+    canMakeCopies: photo.hasPreview,
+    copies: photo.copies,
+  });
+  const repo: ShareRepo = {
+    create: async ({ companyId, name, imageIds, expiresAt, downloads }) => {
+      const ids = [...new Set(imageIds)].filter((id) => usable(byId(id), companyId));
+      if (ids.length === 0) return null;
+      const row = {
+        id: randomUUID(),
+        companyId,
+        name,
+        imageIds: ids,
+        photoCount: ids.length,
+        likeCount: 0,
+        downloadCount: 0,
+        downloads,
+        createdAt: START,
+        expiresAt,
+        revokedAt: null,
+      };
+      links.set(row.id, row);
+      return row;
+    },
+    list: async (companyId) =>
+      [...links.values()]
+        .filter((link) => link.companyId === companyId)
+        .map((link) => ({
+          ...link,
+          likeCount: [...likes].filter((like) => like.startsWith(`${link.id}/`)).length,
+          downloadCount: downloaded.filter((d) => d.shareLinkId === link.id).length,
+        })),
+    revoke: async (companyId, id) => {
+      const link = links.get(id);
+      if (!link || link.companyId !== companyId || link.revokedAt) return false;
+      link.revokedAt = START;
+      return true;
+    },
+    findLink: async (id) => links.get(id) ?? null,
+    setLike: async ({ shareLinkId, imageId, visitorId, liked }) => {
+      const link = links.get(shareLinkId);
+      if (!link || !link.imageIds.includes(imageId) || !usable(byId(imageId), link.companyId)) {
+        return false;
+      }
+      const key = `${shareLinkId}/${imageId}/${visitorId}`;
+      if (liked) likes.add(key);
+      else likes.delete(key);
+      return true;
+    },
+    gallery: async (id, visitorId) => {
+      const link = links.get(id);
+      if (!link) return null;
+      return {
+        name: link.name,
+        studioName: `${link.companyId} name`,
+        expiresAt: link.expiresAt,
+        revokedAt: link.revokedAt,
+        downloads: link.downloads,
+        photos: link.imageIds
+          .map(byId)
+          .filter((photo) => usable(photo, link.companyId) && photo.hasPreview)
+          .map((photo) => ({
+            id: photo!.id,
+            filename: photo!.filename,
+            width: 6000,
+            height: 4000,
+            thumbnailKey: `thumb/${photo!.id}`,
+            previewKey: `preview/${photo!.id}`,
+            gridKey: photo!.hasGrid === false ? null : `grid/${photo!.id}`,
+            thumbnailWidth: 480,
+            previewWidth: 2048,
+            gridWidth: photo!.hasGrid === false ? null : 1080,
+            liked: likes.has(`${id}/${photo!.id}/${visitorId}`),
+          })),
+        visitorName: (visitorId && people.get(visitorId)?.name) || null,
+      };
+    },
+    findSharedImage: async (id, imageId) => {
+      const link = links.get(id);
+      const photo = byId(imageId);
+      if (!link || !link.imageIds.includes(imageId) || !usable(photo, link.companyId)) return null;
+      return source(photo);
+    },
+    findStudioImage: async (companyId, imageId) => {
+      const photo = byId(imageId);
+      return usable(photo, companyId) ? source(photo) : null;
+    },
+    identify: async ({ visitorId, name, email }) => {
+      people.set(visitorId, { name, email: email ?? null });
+    },
+    recordDownload: async ({ shareLinkId, imageId, visitorId }) => {
+      downloaded.push({ shareLinkId, imageId, visitorId });
+    },
+    activity: async (companyId, shareLinkId) => {
+      const link = links.get(shareLinkId);
+      if (!link || link.companyId !== companyId) return null;
+      const visitors = new Set([
+        ...[...likes]
+          .filter((key) => key.startsWith(`${shareLinkId}/`))
+          .map((key) => key.split('/')[2]!),
+        ...downloaded.filter((d) => d.shareLinkId === shareLinkId).map((d) => d.visitorId ?? ''),
+      ]);
+      return [...visitors].map((visitorId) => ({
+        name: people.get(visitorId)?.name ?? null,
+        email: people.get(visitorId)?.email ?? null,
+        likedPhotos: [...likes]
+          .filter((key) => key.startsWith(`${shareLinkId}/`) && key.endsWith(`/${visitorId}`))
+          .map((key) => ({ id: key.split('/')[1]!, filename: byId(key.split('/')[1]!)!.filename })),
+        downloads: downloaded.filter(
+          (d) => d.shareLinkId === shareLinkId && d.visitorId === visitorId,
+        ).length,
+        lastActiveAt: START,
+      }));
+    },
+    clients: async () =>
+      [...people].map(([visitorId, person]) => ({
+        id: visitorId,
+        ...person,
+        links: [],
+        likes: [...likes].filter((key) => key.endsWith(`/${visitorId}`)).length,
+        downloads: downloaded.filter((d) => d.visitorId === visitorId).length,
+        firstSeenAt: START,
+      })),
+  };
+  return { repo, links };
+}
+
+function photo(changes: Partial<Photo> = {}): Photo {
+  return {
+    id: randomUUID(),
+    companyId: 'studio-alice',
+    filename: 'IMG_0412.CR3',
+    deleted: false,
+    status: 'UPLOADED',
+    hasPreview: true,
+    copies: {},
+    ...changes,
+  };
+}
+
+let app: ReturnType<typeof buildApp>;
+afterEach(async () => {
+  await app.close();
+});
+
+function setup(photos: Photo[], options: { jobs?: Partial<JobQueue> } = {}) {
+  const { repo, links } = memoryShares(photos);
+  const copies: string[] = [];
+  const clock = { now: START };
+  const storage = {
+    signDownload: async (key: string, options?: { saveAs?: string }) =>
+      `http://storage.test/${key}${options?.saveAs ? `?as=${options.saveAs}` : ''}`,
+  } as UploadStorage;
+  const jobs: JobQueue = {
+    processImage: async () => {},
+    makeCopy: async (imageId, kind) => {
+      copies.push(`${kind} ${imageId}`);
+    },
+    ...options.jobs,
+  };
+  app = buildApp({
+    env,
+    checkDatabase: ok,
+    checkStorage: ok,
+    accounts: fakeAccounts().accounts,
+    shares: { repo, tokens, storage, jobs, now: () => clock.now },
+  });
+  return { links, copies, clock };
+}
+
+function send(
+  options: { method: 'GET' | 'POST'; url: string; payload?: object },
+  user: string | null = 'alice',
+) {
+  return app.inject({ ...options, headers: user ? { 'x-test-user': user } : {} });
+}
+
+async function share(
+  imageIds: string[],
+  extra: { expiresInDays?: number | null; downloads?: DownloadQuality[] } = {},
+  user = 'alice',
+) {
+  const response = await send(
+    {
+      method: 'POST',
+      url: '/shares',
+      payload: {
+        name: 'Priya & Arjun, wedding',
+        imageIds,
+        expiresInDays: extra.expiresInDays === undefined ? 30 : extra.expiresInDays,
+        downloads: extra.downloads ?? ['ORIGINAL', 'JPEG_COPY', 'WEB_COPY'],
+      },
+    },
+    user,
+  );
+  return { response, share: response.json().share as { id: string; token: string } };
+}
+
+describe('POST /shares', () => {
+  it('makes a link with the studio photos, an address token and an expiry', async () => {
+    const a = photo();
+    const b = photo();
+    setup([a, b]);
+    const { response, share: made } = await share([a.id, b.id]);
+    expect(response.statusCode).toBe(201);
+    expect(response.json().share).toMatchObject({
+      name: 'Priya & Arjun, wedding',
+      photoCount: 2,
+      state: 'ACTIVE',
+      expiresAt: '2027-01-04T10:00:00.000Z',
+      revokedAt: null,
+    });
+    expect(tokens.idFromToken(made.token)).toBe(made.id);
+  });
+
+  it("leaves out another studio's photos, deleted photos and unfinished uploads", async () => {
+    const mine = photo();
+    const others = photo({ companyId: 'studio-bob' });
+    const deleted = photo({ deleted: true });
+    const uploading = photo({ status: 'UPLOADING' });
+    setup([mine, others, deleted, uploading]);
+    const { response } = await share([mine.id, others.id, deleted.id, uploading.id]);
+    expect(response.json().share.photoCount).toBe(1);
+  });
+
+  it('refuses a link with nothing that can be shared', async () => {
+    const others = photo({ companyId: 'studio-bob' });
+    setup([others]);
+    const { response } = await share([others.id]);
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error).toContain('None of these photos');
+  });
+
+  it('refuses a request without a name or photos, and people who are not signed in', async () => {
+    setup([]);
+    const empty = await send({
+      method: 'POST',
+      url: '/shares',
+      payload: { name: '', imageIds: [], expiresInDays: 30, downloads: [] },
+    });
+    expect(empty.statusCode).toBe(400);
+    const anonymous = await send(
+      {
+        method: 'POST',
+        url: '/shares',
+        payload: { name: 'x', imageIds: [randomUUID()], expiresInDays: 30, downloads: [] },
+      },
+      null,
+    );
+    expect(anonymous.statusCode).toBe(401);
+  });
+});
+
+describe('GET /shares and revoking', () => {
+  it("lists the studio's own links only, and turns one off once", async () => {
+    const a = photo();
+    setup([a, photo({ companyId: 'studio-bob' })]);
+    const { share: made } = await share([a.id]);
+    expect((await send({ method: 'GET', url: '/shares' }, 'bob')).json().items).toEqual([]);
+    expect(
+      (await send({ method: 'POST', url: `/shares/${made.id}/revoke` }, 'bob')).statusCode,
+    ).toBe(404);
+    expect((await send({ method: 'POST', url: `/shares/${made.id}/revoke` })).statusCode).toBe(204);
+    expect((await send({ method: 'POST', url: `/shares/${made.id}/revoke` })).statusCode).toBe(404);
+    const [listed] = (await send({ method: 'GET', url: '/shares' })).json().items;
+    expect(listed).toMatchObject({ id: made.id, state: 'REVOKED' });
+  });
+});
+
+describe('GET /public/shares/:token', () => {
+  it('shows the gallery to anyone with the address, without a login', async () => {
+    const a = photo({ filename: 'DSC_0001.NEF' });
+    setup([a]);
+    const { share: made } = await share([a.id]);
+    const response = await send({ method: 'GET', url: `/public/shares/${made.token}` }, null);
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['x-robots-tag']).toBe('noindex, nofollow');
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.json()).toMatchObject({
+      name: 'Priya & Arjun, wedding',
+      studioName: 'studio-alice name',
+      photos: [
+        {
+          id: a.id,
+          filename: 'DSC_0001.NEF',
+          thumbnailUrl: `http://storage.test/thumb/${a.id}`,
+          previewUrl: `http://storage.test/preview/${a.id}`,
+        },
+      ],
+    });
+  });
+
+  it('stops showing a photo the studio deleted after sharing it', async () => {
+    const a = photo();
+    const b = photo();
+    setup([a, b]);
+    const { share: made } = await share([a.id, b.id]);
+    b.deleted = true;
+    const body = (await send({ method: 'GET', url: `/public/shares/${made.token}` }, null)).json();
+    expect(body.photos.map((p: { id: string }) => p.id)).toEqual([a.id]);
+  });
+
+  it('answers 404 for a made-up or altered address', async () => {
+    const a = photo();
+    setup([a]);
+    const { share: made } = await share([a.id]);
+    const altered = made.token.slice(0, -1) + (made.token.endsWith('A') ? 'B' : 'A');
+    for (const token of ['nope', altered, tokens.tokenFor(randomUUID())]) {
+      expect((await send({ method: 'GET', url: `/public/shares/${token}` }, null)).statusCode).toBe(
+        404,
+      );
+    }
+  });
+
+  it('answers 410 once the link has expired or was turned off', async () => {
+    const a = photo();
+    const { clock } = setup([a]);
+    const { share: soon } = await share([a.id], { expiresInDays: 1 });
+    const { share: forever } = await share([a.id], { expiresInDays: null });
+    clock.now = new Date(START.getTime() + 2 * 24 * 60 * 60 * 1000);
+    expect(
+      (await send({ method: 'GET', url: `/public/shares/${soon.token}` }, null)).statusCode,
+    ).toBe(410);
+    expect(
+      (await send({ method: 'GET', url: `/public/shares/${forever.token}` }, null)).statusCode,
+    ).toBe(200);
+    await send({ method: 'POST', url: `/shares/${forever.id}/revoke` });
+    const gone = await send({ method: 'GET', url: `/public/shares/${forever.token}` }, null);
+    expect(gone.statusCode).toBe(410);
+    expect(gone.json().error).toContain('no longer available');
+  });
+});
+
+describe('downloads', () => {
+  const download = (token: string, imageId: string, quality: string) =>
+    send(
+      {
+        method: 'GET',
+        url: `/public/shares/${token}/photos/${imageId}/download?quality=${quality}`,
+      },
+      null,
+    );
+
+  it('hands the original out under its own name', async () => {
+    const a = photo({ filename: 'IMG_0412.CR3' });
+    setup([a]);
+    const { share: made } = await share([a.id]);
+    const response = await download(made.token, a.id, 'ORIGINAL');
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      status: 'READY',
+      url: `http://storage.test/orig/${a.id}?as=IMG_0412.CR3`,
+      filename: 'IMG_0412.CR3',
+    });
+  });
+
+  it('asks the worker for a copy the first time, and hands it out once it exists', async () => {
+    const a = photo();
+    const { copies } = setup([a]);
+    const { share: made } = await share([a.id]);
+    const first = await download(made.token, a.id, 'JPEG_COPY');
+    expect(first.statusCode).toBe(202);
+    expect(first.json()).toEqual({ status: 'PREPARING' });
+    expect(copies).toEqual([`JPEG_COPY ${a.id}`]);
+    a.copies.JPEG_COPY = `jpeg/${a.id}`;
+    const second = await download(made.token, a.id, 'JPEG_COPY');
+    expect(second.json()).toMatchObject({ status: 'READY', filename: 'IMG_0412.jpg' });
+  });
+
+  it('says plainly when no JPEG can be made from a file', async () => {
+    const a = photo({ hasPreview: false });
+    setup([a]);
+    const { share: made } = await share([a.id]);
+    const response = await download(made.token, a.id, 'WEB_COPY');
+    expect(response.statusCode).toBe(409);
+    expect(response.json().error).toContain('Download the original');
+  });
+
+  it('refuses a quality the studio did not allow', async () => {
+    const a = photo();
+    setup([a]);
+    const { share: made } = await share([a.id], { downloads: ['WEB_COPY'] });
+    expect((await download(made.token, a.id, 'ORIGINAL')).statusCode).toBe(403);
+    expect((await download(made.token, a.id, 'PRINT')).statusCode).toBe(400);
+  });
+
+  it('never hands out a photo that is not in the link, even of the same studio', async () => {
+    const shared = photo();
+    const notShared = photo();
+    setup([shared, notShared]);
+    const { share: made } = await share([shared.id]);
+    expect((await download(made.token, notShared.id, 'ORIGINAL')).statusCode).toBe(404);
+  });
+
+  it('lets the studio download its own photos, and only its own', async () => {
+    const a = photo();
+    setup([a]);
+    const own = await send({ method: 'GET', url: `/images/${a.id}/download?quality=ORIGINAL` });
+    expect(own.json()).toMatchObject({ status: 'READY' });
+    const bob = await send(
+      { method: 'GET', url: `/images/${a.id}/download?quality=ORIGINAL` },
+      'bob',
+    );
+    expect(bob.statusCode).toBe(404);
+  });
+
+  it('answers 503 when the copy cannot be queued', async () => {
+    const a = photo();
+    setup([a], {
+      jobs: {
+        makeCopy: async () => {
+          throw new Error('queue down');
+        },
+      },
+    });
+    const { share: made } = await share([a.id]);
+    expect((await download(made.token, a.id, 'WEB_COPY')).statusCode).toBe(503);
+  });
+});
+
+describe('copyFilename', () => {
+  it('names each copy after the original', () => {
+    expect(copyFilename('IMG_0412.CR3', 'ORIGINAL')).toBe('IMG_0412.CR3');
+    expect(copyFilename('IMG_0412.CR3', 'JPEG_COPY')).toBe('IMG_0412.jpg');
+    expect(copyFilename('IMG_0412.CR3', 'WEB_COPY')).toBe('IMG_0412-web.jpg');
+    expect(copyFilename('noextension', 'JPEG_COPY')).toBe('noextension.jpg');
+  });
+});
+
+describe('protection', () => {
+  it('slows down a visitor who makes too many requests', async () => {
+    setup([]);
+    const url = `/public/shares/${tokens.tokenFor(randomUUID())}`;
+    for (let i = 0; i < PUBLIC_REQUESTS_PER_MINUTE; i++) {
+      expect((await send({ method: 'GET', url }, null)).statusCode).toBe(404);
+    }
+    expect((await send({ method: 'GET', url }, null)).statusCode).toBe(429);
+  });
+
+  it('sends protective headers', async () => {
+    setup([]);
+    const response = await send({ method: 'GET', url: '/shares' });
+    expect(response.headers['x-content-type-options']).toBe('nosniff');
+    expect(response.headers['content-security-policy']).toContain("default-src 'none'");
+  });
+});
+
+describe('likes', () => {
+  const VISITOR = '0198f0e0-aaaa-7000-8000-000000000001';
+  const like = (token: string, imageId: string, liked: unknown, visitor: string | null = VISITOR) =>
+    app.inject({
+      method: 'POST',
+      url: `/public/shares/${token}/photos/${imageId}/like`,
+      headers: visitor ? { 'x-shotroom-visitor': visitor } : {},
+      payload: { liked },
+    });
+  const gallery = (token: string, visitor: string | null = VISITOR) =>
+    app.inject({
+      method: 'GET',
+      url: `/public/shares/${token}`,
+      headers: visitor ? { 'x-shotroom-visitor': visitor } : {},
+    });
+
+  it("remembers a visitor's heart, shows it only to them, and counts it for the studio", async () => {
+    const a = photo();
+    const b = photo();
+    setup([a, b]);
+    const { share: made } = await share([a.id, b.id]);
+    const response = await like(made.token, a.id, true);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ liked: true });
+    const mine = gallery(made.token).then((r) =>
+      r.json().photos.map((p: { liked: boolean }) => p.liked),
+    );
+    expect(await mine).toEqual([true, false]);
+    const someoneElse = await gallery(made.token, '0198f0e0-bbbb-7000-8000-000000000002');
+    expect(someoneElse.json().photos.map((p: { liked: boolean }) => p.liked)).toEqual([
+      false,
+      false,
+    ]);
+    const [listed] = (await send({ method: 'GET', url: '/shares' })).json().items;
+    expect(listed.likeCount).toBe(1);
+    await like(made.token, a.id, false);
+    expect((await gallery(made.token)).json().photos[0].liked).toBe(false);
+  });
+
+  it('sends each file width so the browser can pick a sharp one', async () => {
+    const a = photo();
+    setup([a]);
+    const { share: made } = await share([a.id]);
+    expect((await gallery(made.token)).json().photos[0]).toMatchObject({
+      thumbnailWidth: 480,
+      previewWidth: 2048,
+      gridWidth: 1080,
+    });
+  });
+
+  it('asks the worker for a grid image a photo does not have yet, and sends none meanwhile', async () => {
+    const old = photo({ hasGrid: false });
+    const fresh = photo();
+    const { copies } = setup([old, fresh]);
+    const { share: made } = await share([old.id, fresh.id]);
+    const photos = (await gallery(made.token)).json().photos;
+    expect(photos[0]).toMatchObject({ gridUrl: null, gridWidth: null });
+    expect(photos[1].gridUrl).toBe(`http://storage.test/grid/${fresh.id}`);
+    expect(copies).toEqual([`GRID ${old.id}`]);
+  });
+
+  it('refuses a like without a visitor id, on a photo outside the link, or on a closed link', async () => {
+    const a = photo();
+    const outside = photo();
+    setup([a, outside]);
+    const { share: made } = await share([a.id]);
+    expect((await like(made.token, a.id, true, null)).statusCode).toBe(400);
+    expect((await like(made.token, a.id, true, 'not-a-uuid')).statusCode).toBe(400);
+    expect((await like(made.token, a.id, 'yes')).statusCode).toBe(400);
+    expect((await like(made.token, outside.id, true)).statusCode).toBe(404);
+    await send({ method: 'POST', url: `/shares/${made.id}/revoke` });
+    expect((await like(made.token, a.id, true)).statusCode).toBe(410);
+  });
+});
+
+describe('clients', () => {
+  const VISITOR = '0198f0e0-cccc-7000-8000-000000000003';
+  const headers = { 'x-shotroom-visitor': VISITOR };
+
+  it('learns the name of a visitor and shows the studio who liked and downloaded what', async () => {
+    const a = photo({ copies: { WEB_COPY: 'web/a' } });
+    setup([a]);
+    const { share: made } = await share([a.id]);
+    const base = `/public/shares/${made.token}`;
+
+    expect((await app.inject({ method: 'GET', url: base, headers })).json().visitorName).toBeNull();
+    const named = await app.inject({
+      method: 'POST',
+      url: `${base}/visitor`,
+      headers,
+      payload: { name: 'Priya', email: ' Priya@Example.test ' },
+    });
+    expect(named.json()).toEqual({ name: 'Priya' });
+    expect((await app.inject({ method: 'GET', url: base, headers })).json().visitorName).toBe(
+      'Priya',
+    );
+
+    await app.inject({
+      method: 'POST',
+      url: `${base}/photos/${a.id}/like`,
+      headers,
+      payload: { liked: true },
+    });
+    const download = await app.inject({
+      method: 'GET',
+      url: `${base}/photos/${a.id}/download?quality=WEB_COPY`,
+      headers,
+    });
+    expect(download.json().status).toBe('READY');
+
+    const activity = await send({ method: 'GET', url: `/shares/${made.id}/activity` });
+    expect(activity.json().visitors).toEqual([
+      expect.objectContaining({
+        name: 'Priya',
+        email: 'priya@example.test',
+        likedPhotos: [{ id: a.id, filename: a.filename }],
+        downloads: 1,
+      }),
+    ]);
+    const [listed] = (await send({ method: 'GET', url: '/shares' })).json().items;
+    expect(listed.downloadCount).toBe(1);
+    const clients = (await send({ method: 'GET', url: '/clients' })).json().clients;
+    expect(clients).toEqual([expect.objectContaining({ name: 'Priya', likes: 1, downloads: 1 })]);
+  });
+
+  it("refuses a bad name or email, and another studio's activity", async () => {
+    const a = photo();
+    setup([a]);
+    const { share: made } = await share([a.id]);
+    const identify = (payload: object) =>
+      app.inject({ method: 'POST', url: `/public/shares/${made.token}/visitor`, headers, payload });
+    expect((await identify({ name: '  ' })).statusCode).toBe(400);
+    expect((await identify({ name: 'Priya', email: 'not-an-email' })).statusCode).toBe(400);
+    expect((await identify({ name: 'Priya', email: '' })).statusCode).toBe(200);
+    expect(
+      (await send({ method: 'GET', url: `/shares/${made.id}/activity` }, 'bob')).statusCode,
+    ).toBe(404);
+  });
+});

@@ -28,6 +28,16 @@ export const envSchema = z.object({
   S3_BUCKET: z.string().min(3),
   S3_FORCE_PATH_STYLE: booleanString,
 
+  /**
+   * The most storage one studio may use, in GB (1000 MB each), counting originals and the photos in
+   * Recently deleted. Keeps one account from filling the disk.
+   */
+  STUDIO_STORAGE_LIMIT_GB: z.coerce.number().positive().default(1000),
+
+  /** Where account email (password reset, email confirmation) is sent. Mailpit in development. */
+  SMTP_URL: z.string().min(1).default('smtp://localhost:1025'),
+  MAIL_FROM: z.string().min(3).default('Shotroom <no-reply@shotroom.test>'),
+
   /** Signs login cookies. At least 32 random characters. Generate with: openssl rand -base64 32 */
   BETTER_AUTH_SECRET: z
     .string()

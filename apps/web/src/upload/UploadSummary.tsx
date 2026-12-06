@@ -36,8 +36,8 @@ export function UploadSummary({
           <span role="status">
             {finished
               ? failed === 0
-                ? `All ${total} uploaded.`
-                : `${done} of ${total} uploaded. ${failed} failed.`
+                ? `All ${total} uploaded`
+                : `${done} of ${total} uploaded · ${failed} failed`
               : `Uploading ${done} of ${total}${failed > 0 ? ` · ${failed} failed` : ''}`}
           </span>
           {!finished && <span className="upload-summary-percent">{percent}%</span>}

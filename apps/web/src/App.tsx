@@ -1,8 +1,11 @@
 import { readinessSchema, type MeResponse, type Readiness } from '@shotroom/shared';
 import { useCallback, useEffect, useState } from 'react';
+import { NavLink, Route, Routes } from 'react-router';
 import { getMe, signOut } from './auth/api';
 import { AuthForm } from './auth/AuthForm';
 import { StudioForm } from './auth/StudioForm';
+import { ClientsPage } from './shares/ClientsPage';
+import { LinksPage } from './shares/LinksPage';
 import { UploadPanel } from './upload/UploadPanel';
 
 type HealthState =
@@ -78,7 +81,6 @@ export function App() {
           </div>
         )}
       </header>
-      <p className="lede">Upload photos straight to storage. Originals are never changed.</p>
       <Health state={health} />
       {session.kind === 'loading' && <p className="muted">Checking your sign-in…</p>}
       {session.kind === 'error' && (
@@ -86,17 +88,50 @@ export function App() {
           {session.message}
         </p>
       )}
-      {session.kind === 'signed-out' && <AuthForm onDone={refreshSession} />}
+      {session.kind === 'signed-out' && (
+        <div className="landing">
+          <section className="landing-text" aria-labelledby="landing-heading">
+            <h2 id="landing-heading">
+              Deliver every shoot as a private gallery, and see which photos your clients love
+            </h2>
+            <p className="lede">
+              Upload straight from the browser. Send each client a link of their own. They like and
+              download without an account, and you see who chose what.
+            </p>
+            <ul className="landing-facts">
+              <li>RAW, JPEG and iPhone HEIC files, up to 1 GB each</li>
+              <li>Links that end on a date you choose, or whenever you turn them off</li>
+              <li>Downloads as originals, full-size JPEGs or smaller web copies</li>
+            </ul>
+          </section>
+          <AuthForm onDone={refreshSession} />
+        </div>
+      )}
       {session.kind === 'signed-in' && !session.me.studio && <StudioForm onDone={refreshSession} />}
       {session.kind === 'signed-in' && session.me.studio && (
-        <UploadPanel onSessionEnded={endSession} />
+        <>
+          <nav className="tabs" aria-label="Studio">
+            <NavLink to="/" end>
+              Photos
+            </NavLink>
+            <NavLink to="/links">Links</NavLink>
+            <NavLink to="/clients">Clients</NavLink>
+          </nav>
+          <Routes>
+            <Route path="/" element={<UploadPanel onSessionEnded={endSession} />} />
+            <Route path="/links" element={<LinksPage onSessionEnded={endSession} />} />
+            <Route path="/clients" element={<ClientsPage onSessionEnded={endSession} />} />
+            <Route path="*" element={<p className="muted">This page does not exist.</p>} />
+          </Routes>
+        </>
       )}
     </main>
   );
 }
 
+/** Says nothing while everything works. Only a missing database or storage is worth a line. */
 function Health({ state }: { state: HealthState }) {
-  if (state.kind === 'loading') return <p className="muted">Checking the API…</p>;
+  if (state.kind === 'loading') return null;
   if (state.kind === 'error') {
     return (
       <p role="alert" className="bad">
@@ -105,6 +140,7 @@ function Health({ state }: { state: HealthState }) {
     );
   }
   const { database, storage } = state.readiness.checks;
+  if (database.ok && storage.ok) return null;
   return (
     <p className="muted">
       Database: <Status ok={database.ok} /> · Storage: <Status ok={storage.ok} />

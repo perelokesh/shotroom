@@ -1,24 +1,39 @@
 import { imageVersionKey, type UploadStorage } from '@shotroom/storage';
 import {
+  IMAGE_LOOKUP_MAX,
+  IMAGE_PAGE_SIZE,
   UPLOAD_EXTENSIONS_LABEL,
+  libraryViewSchema,
+  md5Schema,
   UPLOAD_PART_SIZE,
   completeUploadRequestSchema,
   createUploadRequestSchema,
   deleteImagesRequestSchema,
   partCountForSize,
+  tagImagesRequestSchema,
+  tagNameSchema,
   uploadExtension,
   uploadKindFromFilename,
   type CreateUploadResponse,
   type DeleteImagesResponse,
   type ImageListResponse,
-  type ImageSummary,
+  type LibraryPhoto,
   type ListPartsResponse,
+  type RestoreImagesResponse,
   type SignPartResponse,
+  type TagImagesResponse,
+  type TagListResponse,
 } from '@shotroom/shared';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { StudioGuard } from './accounts';
 import { fail } from './http';
-import type { ImageRepo, ImageRow, UploadRecord } from './images';
+import {
+  decodeCursor,
+  encodeCursor,
+  type ImageRepo,
+  type ImageRow,
+  type UploadRecord,
+} from './images';
 import type { JobQueue } from './jobs';
 
 export interface UploadDeps {
@@ -26,6 +41,14 @@ export interface UploadDeps {
   storage: UploadStorage;
   /** Where finished uploads are handed to the worker. */
   jobs: JobQueue;
+  /** The most bytes of originals one studio may store. No limit when left out. */
+  storageLimitBytes?: number;
+}
+
+/** "1.2 TB", "640 GB": sizes in the studio's words, counted in 1000s like Finder. */
+function formatSize(bytes: number): string {
+  if (bytes >= 1e12) return `${(bytes / 1e12).toFixed(1)} TB`;
+  return `${Math.round(bytes / 1e9)} GB`;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -37,7 +60,13 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * Every route first asks the guard which studio the signed-in user works in. Everything below
  * is scoped to that studio: an image id that belongs to another studio is simply "not found".
  */
-export function registerUploadRoutes(app: FastifyInstance, deps: UploadDeps, guard: StudioGuard) {
+export function registerUploadRoutes(
+  app: FastifyInstance,
+  deps: UploadDeps,
+  guard: StudioGuard,
+  /** For deleting: only the studio owner. */
+  ownerGuard: StudioGuard = guard,
+) {
   const { repo, storage, jobs } = deps;
 
   /** Finds an upload that is still in progress, or answers with the right error. */
@@ -66,7 +95,17 @@ export function registerUploadRoutes(app: FastifyInstance, deps: UploadDeps, gua
     if (!body.success)
       return fail(reply, 400, 'Send a file name and a size between 1 byte and 1 GiB.');
 
-    const { filename, bytes } = body.data;
+    const { filename, bytes, firstPartMd5 } = body.data;
+    if (deps.storageLimitBytes !== undefined) {
+      const used = await repo.storageUsed(companyId);
+      if (used + bytes > deps.storageLimitBytes) {
+        return fail(
+          reply,
+          413,
+          `Your studio has used ${formatSize(used)} of its ${formatSize(deps.storageLimitBytes)}. Delete photos you no longer need to make room.`,
+        );
+      }
+    }
     const kind = uploadKindFromFilename(filename);
     const extension = uploadExtension(filename);
     if (!kind || !extension) {
@@ -79,7 +118,7 @@ export function registerUploadRoutes(app: FastifyInstance, deps: UploadDeps, gua
 
     const imageId = await repo.createImage({ companyId, originalFilename: filename, kind });
     const storageKey = imageVersionKey(companyId, imageId, 'original', extension);
-    const contentType = kind === 'JPEG' ? 'image/jpeg' : 'application/octet-stream';
+    const contentType = CONTENT_TYPES[kind];
 
     let uploadId: string | undefined;
     try {
@@ -93,15 +132,19 @@ export function registerUploadRoutes(app: FastifyInstance, deps: UploadDeps, gua
       return fail(reply, 502, 'Storage is not available. Try again in a moment.');
     }
 
+    const partCount = partCountForSize(bytes);
     return {
       imageId,
       uploadId,
       partSize: UPLOAD_PART_SIZE,
-      partCount: partCountForSize(bytes),
+      partCount,
+      ...(partCount === 1 && firstPartMd5
+        ? { firstPartUrl: await storage.signPart(storageKey, uploadId, 1, firstPartMd5) }
+        : {}),
     };
   });
 
-  app.get<{ Params: { imageId: string; partNumber: string } }>(
+  app.get<{ Params: { imageId: string; partNumber: string }; Querystring: { md5?: string } }>(
     '/uploads/:imageId/parts/:partNumber/url',
     async (request, reply): Promise<SignPartResponse | FastifyReply> => {
       const companyId = await guard(request, reply);
@@ -117,7 +160,10 @@ export function registerUploadRoutes(app: FastifyInstance, deps: UploadDeps, gua
       ) {
         return fail(reply, 400, 'That part number does not belong to this file.');
       }
-      const url = await storage.signPart(record.storageKey, record.uploadId, partNumber);
+      const md5 = md5Schema.safeParse(request.query.md5);
+      if (!md5.success)
+        return fail(reply, 400, "Send the part's MD5 checksum, so storage can check it.");
+      const url = await storage.signPart(record.storageKey, record.uploadId, partNumber, md5.data);
       return { url };
     },
   );
@@ -193,29 +239,123 @@ export function registerUploadRoutes(app: FastifyInstance, deps: UploadDeps, gua
     return reply.code(204).send();
   });
 
-  app.get('/images', async (request, reply): Promise<ImageListResponse | FastifyReply> => {
+  /**
+   * The library, a page at a time: ?view=all|processing|attention|deleted&cursor=...
+   * Or, with ?ids=a,b,c, just those photos (how the page follows photos the worker is preparing,
+   * without signing every thumbnail of the library again).
+   */
+  app.get<{ Querystring: { view?: string; cursor?: string; ids?: string; tag?: string } }>(
+    '/images',
+    async (request, reply): Promise<ImageListResponse | FastifyReply> => {
+      const companyId = await guard(request, reply);
+      if (!companyId) return reply;
+      const { ids, cursor } = request.query;
+      const view = libraryViewSchema.safeParse(request.query.view ?? 'all');
+      if (!view.success) return fail(reply, 400, 'Choose all, processing, attention or deleted.');
+      const after = cursor ? decodeCursor(cursor) : null;
+      if (cursor && !after) return fail(reply, 400, 'That page does not exist. Reload the page.');
+      const tag = request.query.tag ? tagNameSchema.safeParse(request.query.tag) : null;
+      if (tag && !tag.success) return fail(reply, 400, 'Tags are 1 to 40 characters long.');
+
+      let rows: ImageRow[];
+      let next = null;
+      if (ids !== undefined) {
+        const wanted = [...new Set(ids.split(',').filter((id) => UUID.test(id)))];
+        if (wanted.length > IMAGE_LOOKUP_MAX) {
+          return fail(reply, 400, `Ask for at most ${IMAGE_LOOKUP_MAX} photos at a time.`);
+        }
+        rows = wanted.length > 0 ? await repo.findByIds(companyId, wanted) : [];
+      } else {
+        ({ rows, next } = await repo.list({
+          companyId,
+          view: view.data,
+          tag: tag?.data ?? null,
+          after,
+          limit: IMAGE_PAGE_SIZE,
+        }));
+      }
+      const [items, counts] = await Promise.all([
+        Promise.all(rows.map((row) => toSummary(row, storage))),
+        repo.counts(companyId),
+      ]);
+      return { items, nextCursor: next ? encodeCursor(next) : null, counts };
+    },
+  );
+
+  app.get('/tags', async (request, reply): Promise<TagListResponse | FastifyReply> => {
     const companyId = await guard(request, reply);
     if (!companyId) return reply;
-    const rows = await repo.list(companyId);
-    return { items: await Promise.all(rows.map((row) => toSummary(row, storage))) };
+    return { tags: await repo.listTags(companyId) };
   });
+
+  for (const action of ['tag', 'untag'] as const) {
+    app.post(
+      `/images/${action}`,
+      async (request, reply): Promise<TagImagesResponse | FastifyReply> => {
+        const companyId = await guard(request, reply);
+        if (!companyId) return reply;
+        const parsed = tagImagesRequestSchema.safeParse(request.body);
+        if (!parsed.success) {
+          return fail(
+            reply,
+            400,
+            'Choose between 1 and 500 photos, and a tag of 1 to 40 characters.',
+          );
+        }
+        const imageIds = [...new Set(parsed.data.imageIds)];
+        const changed =
+          action === 'tag'
+            ? await repo.tagImages(companyId, imageIds, parsed.data.name)
+            : await repo.untagImages(companyId, imageIds, parsed.data.name);
+        return { changed };
+      },
+    );
+  }
+
+  // Recently deleted: photos come back as they were, within DELETED_KEPT_DAYS of being deleted.
+  app.post(
+    '/images/restore',
+    async (request, reply): Promise<RestoreImagesResponse | FastifyReply> => {
+      const companyId = await guard(request, reply);
+      if (!companyId) return reply;
+      const parsed = deleteImagesRequestSchema.safeParse(request.body);
+      if (!parsed.success) return fail(reply, 400, 'Choose between 1 and 500 photos to restore.');
+      return { restored: await repo.restoreImages(companyId, [...new Set(parsed.data.imageIds)]) };
+    },
+  );
 
   // A POST, not a DELETE with a body: some proxies drop the body of a DELETE.
   app.post(
     '/images/delete',
     async (request, reply): Promise<DeleteImagesResponse | FastifyReply> => {
-      const companyId = await guard(request, reply);
+      const companyId = await ownerGuard(request, reply);
       if (!companyId) return reply;
       const parsed = deleteImagesRequestSchema.safeParse(request.body);
       if (!parsed.success) return fail(reply, 400, 'Choose between 1 and 500 photos to delete.');
       const imageIds = [...new Set(parsed.data.imageIds)];
-      return { deleted: await repo.deleteImages(companyId, imageIds) };
+      const { deleted, unfinished } = await repo.deleteImages(companyId, imageIds);
+      // Unfinished uploads: free the parts already in storage. If this fails, the bucket's
+      // clean-up rule removes them after a few days.
+      await Promise.all(
+        unfinished.map(({ storageKey, uploadId }) =>
+          storage.abort(storageKey, uploadId).catch((error: unknown) => {
+            request.log.warn({ err: error }, 'could not abort a deleted upload in storage');
+          }),
+        ),
+      );
+      return { deleted };
     },
   );
 }
 
+const CONTENT_TYPES = {
+  JPEG: 'image/jpeg',
+  HEIC: 'image/heic',
+  RAW: 'application/octet-stream',
+} as const;
+
 /** What the browser sees of one photo: its state, and temporary addresses for the two copies. */
-async function toSummary(row: ImageRow, storage: UploadStorage): Promise<ImageSummary> {
+async function toSummary(row: ImageRow, storage: UploadStorage): Promise<LibraryPhoto> {
   const hasCopies = row.thumbnailKey !== null && row.previewKey !== null;
   const previewState = hasCopies
     ? 'READY'
@@ -236,6 +376,7 @@ async function toSummary(row: ImageRow, storage: UploadStorage): Promise<ImageSu
     status: row.status,
     bytes: row.bytes,
     createdAt: row.createdAt.toISOString(),
+    deletedAt: row.deletedAt?.toISOString() ?? null,
     previewState,
     width: row.width,
     height: row.height,
@@ -245,5 +386,7 @@ async function toSummary(row: ImageRow, storage: UploadStorage): Promise<ImageSu
     thumbnailUrl,
     previewUrl,
     problem: row.processingError,
+    duplicateOf: row.duplicateOf,
+    tags: row.tags,
   };
 }

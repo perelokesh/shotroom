@@ -1,9 +1,39 @@
 :root {
+  color-scheme: light dark;
   --ink: #14171a;
+  /* Text on an --ink background (buttons, pressed chips). */
+  --on-ink: #fff;
+  --ink-2: #3a4046;
+  --ink-3: #5b6269;
   --paper: #f2f3f0;
+  --surface: #fff;
+  --sunken: #e6e8e3;
+  --line: #c4c8c2;
+  --line-strong: #8a9199;
   --accent: #c9301f;
   --good: #067647;
+  --focus: #2457d6;
+  /* Titles: a book face, as photographers' printed albums use. The interface stays in the system face. */
+  --serif: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif;
   font-family: system-ui, sans-serif;
+}
+
+/* Dark: the same neutral ramp turned around. Photos look their best on a dark grey, not on black. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #eceee9;
+    --on-ink: #14171a;
+    --ink-2: #c3c7c2;
+    --ink-3: #979ca1;
+    --paper: #161819;
+    --surface: #1f2224;
+    --sunken: #2a2d30;
+    --line: #3a3e42;
+    --line-strong: #5d6368;
+    --accent: #f07a66;
+    --good: #5cc28f;
+    --focus: #7aa2ff;
+  }
 }
 
 body {
@@ -20,13 +50,15 @@ body {
 
 h1 {
   margin: 0 0 0.5rem;
+  font-family: var(--serif);
   font-size: 2.5rem;
-  letter-spacing: -0.03em;
+  font-weight: 400;
+  letter-spacing: -0.02em;
 }
 
 .lede {
   margin: 0 0 1.5rem;
-  color: #3a4046;
+  color: var(--ink-2);
 }
 
 .checks {
@@ -49,7 +81,7 @@ h2 {
 }
 
 .muted {
-  color: #5b6269;
+  color: var(--ink-3);
 }
 
 .dropzone {
@@ -58,7 +90,7 @@ h2 {
   gap: 0.25rem;
   align-items: center;
   padding: 2rem 1rem;
-  border: 2px dashed #8a9199;
+  border: 2px dashed var(--line-strong);
   border-radius: 0.5rem;
   text-align: center;
   cursor: pointer;
@@ -68,7 +100,7 @@ h2 {
 .dropzone.dragging,
 .dropzone:focus-within {
   border-color: var(--ink);
-  background: #fff;
+  background: var(--surface);
 }
 
 .dropzone input,
@@ -86,7 +118,7 @@ h2 {
 }
 
 .dropzone-hint {
-  color: #5b6269;
+  color: var(--ink-3);
   font-size: 0.875rem;
 }
 
@@ -102,7 +134,7 @@ button {
   border: 1px solid var(--ink);
   border-radius: 0.25rem;
   background: var(--ink);
-  color: #fff;
+  color: var(--on-ink);
   font: inherit;
   font-size: 0.875rem;
   cursor: pointer;
@@ -126,7 +158,7 @@ button:disabled {
 button:focus-visible,
 .dropzone:focus-within,
 .add-photos:focus-within {
-  outline: 3px solid #2457d6;
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -142,7 +174,7 @@ button:focus-visible,
   display: flex;
   gap: 0.75rem;
   align-items: center;
-  color: #3a4046;
+  color: var(--ink-2);
   font-size: 0.875rem;
 }
 
@@ -150,9 +182,9 @@ button:focus-visible,
   max-width: 24rem;
   margin-top: 1.5rem;
   padding: 1.25rem;
-  border: 1px solid #c4c8c2;
+  border: 1px solid var(--line);
   border-radius: 0.5rem;
-  background: #fff;
+  background: var(--surface);
 }
 
 .card h2 {
@@ -169,19 +201,19 @@ button:focus-visible,
 
 .field input {
   padding: 0.5rem;
-  border: 1px solid #8a9199;
+  border: 1px solid var(--line-strong);
   border-radius: 0.25rem;
   font: inherit;
   font-weight: 400;
 }
 
 .field input:focus-visible {
-  outline: 3px solid #2457d6;
+  outline: 3px solid var(--focus);
   outline-offset: 1px;
 }
 
 .hint {
-  color: #5b6269;
+  color: var(--ink-3);
   font-size: 0.875rem;
   font-weight: 400;
 }
@@ -193,77 +225,11 @@ button:focus-visible,
   margin-top: 1rem;
 }
 
-button:disabled {
-  opacity: 0.6;
-  cursor: wait;
-}
-
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
-  gap: 1rem;
-  margin: 1rem 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.tile-picture {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  aspect-ratio: 3 / 2;
-  padding: 0;
-  overflow: hidden;
-  border: 1px solid #c4c8c2;
-  border-radius: 0.375rem;
-  background: #eceeea;
-  color: #3a4046;
-}
-
-button.tile-picture {
-  cursor: pointer;
-}
-
-.tile-picture img {
-  display: block;
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-}
-
-.tile-message {
-  padding: 0.5rem;
-  font-size: 0.875rem;
-  text-align: center;
-}
-
-.tile-name {
-  margin: 0.375rem 0 0;
-  overflow: hidden;
-  font-size: 0.875rem;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tile-meta {
-  margin: 0;
-  color: #4a5158;
-  font-size: 0.8125rem;
-}
-
-.tile-problem {
-  margin: 0.25rem 0 0;
-  color: #8a1c1c;
-  font-size: 0.8125rem;
-}
-
 .photo-dialog {
-  width: min(56rem, calc(100vw - 2rem));
+  width: min(72rem, calc(100vw - 2rem));
   max-height: calc(100vh - 2rem);
   padding: 1.25rem;
-  border: 1px solid #8a9199;
+  border: 1px solid var(--line-strong);
   border-radius: 0.5rem;
 }
 
@@ -271,16 +237,68 @@ button.tile-picture {
   background: rgb(20 24 28 / 0.7);
 }
 
+.photo-dialog-head {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
 .photo-dialog h3 {
-  margin: 0 0 0.75rem;
+  flex: 1;
+  margin: 0;
   overflow-wrap: anywhere;
+}
+
+.photo-dialog-count {
+  color: var(--ink-3);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.photo-dialog-head form {
+  margin: 0;
+}
+
+.photo-dialog-stage {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.photo-dialog-stage .step {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-color: var(--line);
+  font-size: 1.5rem;
+  line-height: 1;
+}
+
+.photo-dialog-stage .step:disabled {
+  visibility: hidden;
 }
 
 .photo-dialog-image {
   display: block;
-  max-width: 100%;
-  max-height: 65vh;
-  margin: 0 auto;
+  flex: 1;
+  min-width: 0;
+  max-height: 72vh;
+  object-fit: contain;
+}
+
+.photo-dialog-missing {
+  flex: 1;
+  padding: 64px 16px;
+  border-radius: 8px;
+  background: var(--sunken);
+  text-align: center;
+}
+
+.photo-dialog-problem {
+  margin: 12px 0 0;
+  color: #8a1c1c;
+  font-size: 0.875rem;
 }
 
 .facts {
@@ -309,6 +327,19 @@ button.tile-picture {
 .library {
   position: relative;
   margin-top: 2rem;
+}
+
+.drop-overlay {
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  border-radius: 8px;
+  background: rgb(242 243 240 / 0.85);
+  font-weight: 500;
+  pointer-events: none;
 }
 
 .library.dragging::after {
@@ -343,16 +374,10 @@ button.tile-picture {
   padding: 0.375rem 0.875rem;
   border-radius: 0.25rem;
   background: var(--ink);
-  color: #fff;
+  color: var(--on-ink);
   font-size: 0.875rem;
   font-weight: 600;
   cursor: pointer;
-}
-
-.drop-hint {
-  margin: 0.25rem 0 0;
-  color: #5b6269;
-  font-size: 0.875rem;
 }
 
 .library .dropzone {
@@ -367,7 +392,7 @@ button.tile-picture {
 }
 
 .chip {
-  border-color: #8a9199;
+  border-color: var(--line-strong);
   border-radius: 999px;
   background: transparent;
   color: var(--ink);
@@ -376,7 +401,21 @@ button.tile-picture {
 .chip[aria-pressed='true'] {
   border-color: var(--ink);
   background: var(--ink);
-  color: #fff;
+  color: var(--on-ink);
+}
+
+.chips-divider {
+  width: 1px;
+  margin: 0.25rem 0.25rem;
+  background: var(--line);
+}
+
+.chip-tag[aria-pressed='false'] {
+  border-style: dashed;
+}
+
+.tag-input {
+  width: 12rem;
 }
 
 .chip-attention[aria-pressed='false'] {
@@ -394,9 +433,9 @@ button.tile-picture {
   align-items: center;
   margin-top: 1rem;
   padding: 0.625rem 0.75rem;
-  border: 1px solid #c4c8c2;
+  border: 1px solid var(--line);
   border-radius: 0.375rem;
-  background: #fff;
+  background: var(--surface);
 }
 
 .selection-count {
@@ -409,58 +448,196 @@ button.tile-picture {
 }
 
 .notice {
+  display: flex;
+  gap: 12px;
+  align-items: center;
   margin: 0.75rem 0 0;
-  color: #3a4046;
+  color: var(--ink-2);
 }
 
-.tile.selected .tile-picture {
-  outline: 3px solid var(--ink);
+.chip-count {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* The studio's library: square pictures, nothing under them. Names show on hover or focus. */
+.lib-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  gap: 8px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lib-picture {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 6px;
+  background: var(--sunken);
+  color: var(--ink-2);
+  font: inherit;
+}
+
+button.lib-picture {
+  cursor: pointer;
+}
+
+.lib-picture img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.lib-empty {
+  color: var(--ink-3);
+  font-size: 0.75rem;
+  letter-spacing: 0.02em;
+}
+
+.lib-name {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 16px 8px 6px;
+  overflow: hidden;
+  background: linear-gradient(to top, rgb(16 18 20 / 0.6), rgb(16 18 20 / 0));
+  color: #fff;
+  font-size: 0.75rem;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+.lib-picture:hover .lib-name,
+.lib-picture:focus-visible .lib-name,
+.lib-upload .lib-name {
+  opacity: 1;
+}
+
+.lib-picture:focus-visible {
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
 
-.tile-picture {
-  position: relative;
+.lib-mark {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  font-size: 0.75rem;
+  font-weight: 600;
 }
 
-.tile-check {
+.lib-mark.warn {
+  background: var(--accent);
+  color: #fff;
+}
+
+.lib-mark.same {
+  background: #fff;
+  color: var(--ink);
+}
+
+.photo-dialog-note {
+  margin: 12px 0 0;
+  color: var(--ink-2);
+  font-size: 0.875rem;
+}
+
+.lib-mark.busy {
+  border: 2px solid rgb(255 255 255 / 0.5);
+  border-top-color: #fff;
+  background: rgb(16 18 20 / 0.35);
+  animation: spin 900ms linear infinite;
+}
+
+.lib-check {
   position: absolute;
-  top: 0.5rem;
-  left: 0.5rem;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.5rem;
-  height: 1.5rem;
+  top: 6px;
+  left: 6px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
   border: 2px solid #fff;
   border-radius: 50%;
   background: rgb(20 23 26 / 0.35);
   color: #fff;
-  font-size: 0.875rem;
-  font-weight: 700;
 }
 
-.tile.selected .tile-check {
+.lib-tile.selected .lib-picture {
+  outline: 3px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.lib-tile.selected .lib-check {
   background: var(--ink);
+  color: var(--on-ink);
 }
 
-.upload-tile .tile-picture {
-  flex-direction: column;
-  gap: 0.25rem;
-  border-style: dashed;
+.lib-upload .lib-picture {
+  align-content: center;
+  gap: 8px;
+  padding: 12px 12px 32px;
+  border: 1px dashed var(--line-strong);
+  background: var(--sunken);
 }
 
-.upload-tile.failed .tile-message {
+.lib-upload-text {
+  font-size: 0.8125rem;
+  text-align: center;
+}
+
+.lib-upload.failed .lib-upload-text {
   color: var(--accent);
 }
 
-.tile-progress {
-  width: 70%;
+.lib-upload progress {
+  width: 80%;
 }
 
-.tile-actions {
+.lib-upload .lib-name {
+  padding-top: 6px;
+  background: none;
+  color: var(--ink-2);
+}
+
+.lib-upload-actions {
   display: flex;
-  gap: 0.375rem;
-  margin: 0.375rem 0 0;
+  gap: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lib-mark.busy {
+    animation-duration: 3s;
+  }
+
+  .lib-name {
+    transition: none;
+  }
 }
 
 .upload-summary {
@@ -469,9 +646,9 @@ button.tile-picture {
   bottom: 0;
   margin-top: 1.5rem;
   padding: 0.75rem 1rem;
-  border: 1px solid #c4c8c2;
+  border: 1px solid var(--line);
   border-radius: 0.375rem;
-  background: #fff;
+  background: var(--surface);
   box-shadow: 0 -0.25rem 1rem rgb(20 23 26 / 0.06);
 }
 
@@ -491,7 +668,7 @@ button.tile-picture {
 }
 
 .upload-summary-percent {
-  color: #3a4046;
+  color: var(--ink-2);
   font-variant-numeric: tabular-nums;
 }
 
@@ -525,9 +702,9 @@ button.tile-picture {
     padding: 1.5rem 0.75rem;
   }
 
-  .grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.75rem;
+  .lib-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
   }
 
   .library-actions,
@@ -554,18 +731,659 @@ button.tile-picture {
   }
 }
 
-/* Desktop (a wide window and a mouse): the large drop area above the grid, as before.
-   Phones and tablets: the Add photos button instead. */
-.dropzone.desktop-only {
+/* Studio navigation */
+.tabs {
+  display: flex;
+  gap: 0.25rem;
+  margin-top: 1.5rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.tabs a {
+  margin-bottom: -1px;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 2px solid transparent;
+  color: var(--ink-2);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.tabs a[aria-current='page'] {
+  border-bottom-color: var(--ink);
+  color: var(--ink);
+}
+
+.tabs a:focus-visible,
+.text-link:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.text-link {
+  color: var(--ink);
+  font-size: 0.875rem;
+}
+
+/* Share dialog */
+.share-dialog {
+  width: min(28rem, calc(100vw - 2rem));
+  padding: 1.25rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.5rem;
+}
+
+.share-dialog::backdrop {
+  background: rgb(20 24 28 / 0.5);
+}
+
+.share-dialog h3 {
+  margin: 0 0 1rem;
+}
+
+.field select {
+  padding: 0.5rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.25rem;
+  background: var(--surface);
+  font: inherit;
+  font-weight: 400;
+}
+
+fieldset.field {
+  margin: 0 0 0.75rem;
+  padding: 0;
+  border: 0;
+}
+
+fieldset.field legend {
+  margin-bottom: 0.25rem;
+  padding: 0;
+}
+
+.check {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  font-weight: 400;
+}
+
+.copy-row {
+  display: flex;
+  gap: 0.5rem;
+  margin: 1rem 0 0;
+}
+
+.copy-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.5rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.25rem;
+  font: inherit;
+  font-size: 0.875rem;
+}
+
+/* Links page */
+.links h2 {
+  margin-top: 1.5rem;
+}
+
+.link-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+
+.link-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.5rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.875rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.link-row.ended .link-name {
+  color: var(--ink-3);
+}
+
+.link-main {
+  min-width: 0;
+}
+
+.link-name {
+  margin: 0;
+  font-weight: 600;
+}
+
+.link-meta,
+.link-message {
+  margin: 0.125rem 0 0;
+  color: #4a5158;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.link-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  font-size: 0.875rem;
+}
+
+/* Downloads, in the studio's photo view and the client's lightbox */
+.downloads {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.download-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.download-status {
+  min-height: 1.25rem;
+  margin: 0;
+  color: #4a5158;
+  font-size: 0.8125rem;
+}
+
+.download-status:empty {
+  min-height: 0;
+}
+
+/* Client gallery */
+.gallery-page {
+  max-width: 90rem;
+  margin: 0 auto;
+  padding: 3rem 1.5rem 4rem;
+}
+
+.gallery-head {
+  margin-bottom: 2rem;
+}
+
+.gallery-head h1 {
+  margin: 0.25rem 0;
+  font-family: var(--serif);
+  font-size: 2.25rem;
+  font-weight: 400;
+  letter-spacing: -0.01em;
+}
+
+.gallery-studio,
+.gallery-meta {
+  margin: 0;
+  color: #4a5158;
+}
+
+.gallery-meta {
+  font-variant-numeric: tabular-nums;
+}
+
+.gallery-message {
+  max-width: 32rem;
+}
+
+.gallery-message h1 {
+  font-size: 1.5rem;
+  font-weight: 500;
+}
+
+/* Each photo keeps its own shape and is placed by masonryLayout; nothing is cropped. */
+.gallery-grid {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gallery-tile {
+  position: absolute;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--sunken);
+}
+
+.gallery-open {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  cursor: zoom-in;
+}
+
+/* The tile clips its corners, so the ring sits inside the photo. */
+.gallery-open:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: -3px;
+}
+
+.gallery-open img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* Like and download sit on a soft shade at the bottom of the photo, shown on hover or focus. */
+.tile-actions {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  gap: 4px;
+  justify-content: flex-end;
+  padding: 24px 8px 8px;
+  background: linear-gradient(to top, rgb(16 18 20 / 0.45), rgb(16 18 20 / 0));
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+  pointer-events: none;
+}
+
+.gallery-tile:hover .tile-actions,
+.gallery-tile:focus-within .tile-actions,
+.tile-actions:has([data-busy], [data-open]) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* A liked photo keeps its heart in view; download comes back on hover. */
+.gallery-tile[data-liked] .tile-actions {
+  background: none;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.gallery-tile[data-liked] .tile-download {
+  visibility: hidden;
+}
+
+.gallery-tile:is(:hover, :focus-within) .tile-actions {
+  background: linear-gradient(to top, rgb(16 18 20 / 0.45), rgb(16 18 20 / 0));
+}
+
+.gallery-tile:is(:hover, :focus-within) .tile-download,
+.gallery-tile .tile-download:is([data-busy], [data-open]) {
+  visibility: visible;
+}
+
+.tile-action {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: rgb(16 18 20 / 0.35);
+  color: #fff;
+  cursor: pointer;
+}
+
+.tile-action:hover {
+  background: rgb(16 18 20 / 0.6);
+}
+
+.tile-action:focus-visible,
+.tile-menu button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
+}
+
+.tile-action:disabled {
+  cursor: progress;
+  opacity: 1;
+}
+
+.like[aria-pressed='true'] {
+  color: var(--accent);
+  background: rgb(255 255 255 / 0.9);
+}
+
+.tile-download {
+  position: relative;
+}
+
+.tile-menu {
+  position: absolute;
+  right: 0;
+  bottom: 44px;
+  display: flex;
+  flex-direction: column;
+  min-width: 152px;
+  padding: 4px;
+  border: 1px solid rgb(20 23 26 / 0.08);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 4px 16px rgb(16 18 20 / 0.16);
+}
+
+.tile-menu button {
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--ink);
+  font-size: 0.875rem;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tile-menu button:hover {
+  background: var(--sunken);
+}
+
+.tile-status {
+  position: absolute;
+  right: 0;
+  bottom: 44px;
+  margin: 0;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: rgb(16 18 20 / 0.75);
+  color: #fff;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.tile-status:empty {
   display: none;
 }
 
-@media (min-width: 64rem) and (hover: hover) and (pointer: fine) {
-  .dropzone.desktop-only {
-    display: flex;
+.spinner {
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid rgb(255 255 255 / 0.35);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: spin 800ms linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* Touch screens have no hover: the buttons stay in view. */
+@media (hover: none) {
+  .tile-actions {
+    opacity: 1;
+    pointer-events: auto;
   }
 
-  .touch-only {
+  .gallery-tile[data-liked] .tile-download {
+    visibility: visible;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tile-actions {
+    transition: none;
+  }
+
+  .spinner {
+    animation-duration: 2s;
+  }
+}
+
+.lightbox {
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: #101214;
+  color: #f2f3f0;
+}
+
+.lightbox::backdrop {
+  background: #101214;
+}
+
+.lightbox[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.lightbox-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+  align-items: center;
+  padding: 0.75rem 1rem;
+}
+
+.lightbox .like {
+  width: 36px;
+  height: 36px;
+  border: 1px solid #4a5158;
+  background: transparent;
+  color: #f2f3f0;
+}
+
+.lightbox .like[aria-pressed='true'] {
+  border-color: #f2f3f0;
+  background: #f2f3f0;
+  color: var(--accent);
+}
+
+.lightbox-count {
+  color: #b9bec4;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.lightbox .downloads {
+  margin-left: auto;
+}
+
+.lightbox .download-status {
+  color: #b9bec4;
+}
+
+.lightbox button {
+  border-color: #f2f3f0;
+  background: #f2f3f0;
+  color: #101214;
+}
+
+.lightbox button.quiet,
+.lightbox .lightbox-close,
+.lightbox .lightbox-step {
+  border-color: #4a5158;
+  background: transparent;
+  color: #f2f3f0;
+}
+
+.lightbox-stage {
+  display: flex;
+  flex: 1;
+  gap: 0.5rem;
+  align-items: center;
+  min-height: 0;
+  padding: 0 0.5rem 1rem;
+}
+
+.lightbox-stage img {
+  flex: 1;
+  min-width: 0;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.lightbox-step {
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  font-size: 1.5rem;
+  line-height: 1;
+}
+
+.lightbox-step:disabled {
+  visibility: hidden;
+}
+
+@media (max-width: 40rem) {
+  .gallery-page {
+    padding: 1.5rem 0.75rem 3rem;
+  }
+
+  .lightbox .downloads {
+    order: 3;
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .lightbox-close {
+    margin-left: auto;
+  }
+
+  .lightbox-step {
     display: none;
+  }
+}
+
+/* Client gallery: the one-time question for the client's name. */
+.name-card {
+  position: fixed;
+  z-index: 5;
+  right: 1.5rem;
+  bottom: 1.5rem;
+  display: grid;
+  gap: 0.75rem;
+  width: min(22rem, calc(100vw - 2rem));
+  padding: 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgb(20 22 24 / 12%);
+}
+
+.name-card-title {
+  margin: 0;
+  font-weight: 500;
+}
+
+.name-card label {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.875rem;
+}
+
+.name-card-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+/* Links: activity per link. */
+.link-activity-toggle {
+  margin-top: 0.5rem;
+  padding-inline: 0;
+}
+
+.activity {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.activity p {
+  margin: 0;
+}
+
+.activity-what {
+  color: var(--ink-3);
+  font-size: 0.875rem;
+}
+
+/* Clients */
+.client-table {
+  width: 100%;
+  margin-top: 1rem;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+}
+
+.client-table th,
+.client-table td {
+  padding: 0.625rem 0.75rem 0.625rem 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.client-table th {
+  color: var(--ink-3);
+  font-weight: 500;
+}
+
+.client-table .number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Signed out: what Shotroom does, next to the sign-in form. */
+.landing {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(18rem, 24rem);
+  gap: 3rem;
+  align-items: center;
+  min-height: 70vh;
+}
+
+.landing .card {
+  margin-top: 0;
+}
+
+.landing-text h2 {
+  max-width: 34rem;
+  margin: 0 0 1rem;
+  font-family: var(--serif);
+  font-size: 2.25rem;
+  font-weight: 400;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+.landing-facts {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ink-2);
+}
+
+.landing-facts li {
+  padding-left: 1rem;
+  border-left: 2px solid var(--accent);
+}
+
+@media (width < 48rem) {
+  .landing {
+    grid-template-columns: 1fr;
+    gap: 2rem;
+    min-height: 0;
+  }
+
+  .landing-text h2 {
+    font-size: 1.75rem;
   }
 }

@@ -1,6 +1,5 @@
-// Stage 4 schema: the part of the design that uploading needs.
-// The remaining models from the design document (albums, tags, share links, likes, downloads,
-// users) are added by the stage that needs them, each as its own migration.
+// The remaining models from the design document (albums) are added by the stage that needs them,
+// each as its own migration.
 
 generator client {
   provider = "prisma-client"
@@ -11,10 +10,12 @@ datasource db {
   provider = "postgresql"
 }
 
-/// What kind of photo file this is. HEIC is added when it is supported.
+/// What kind of photo file this is.
 enum ImageKind {
   RAW
   JPEG
+  /// iPhone photos (HEIF with HEVC inside).
+  HEIC
 }
 
 enum ImageStatus {
@@ -32,6 +33,7 @@ enum ImageVersionKind {
   WEB_COPY
   PREVIEW
   THUMBNAIL
+  GRID
 }
 
 model Company {
@@ -43,9 +45,17 @@ model Company {
   /// Soft delete. Every query for company data must filter on deletedAt: null.
   deletedAt DateTime?
 
-  images        Image[]
-  imageVersions ImageVersion[]
-  memberships   Membership[]
+  images          Image[]
+  imageVersions   ImageVersion[]
+  memberships     Membership[]
+  shareLinks      ShareLink[]
+  shareLinkImages ShareLinkImage[]
+  shareLikes      ShareLike[]
+  tags            Tag[]
+  imageTags       ImageTag[]
+  clients         Client[]
+  clientVisitors  ClientVisitor[]
+  downloadEvents  DownloadEvent[]
 }
 
 /// One photo. The files that belong to it are ImageVersion rows.
@@ -70,8 +80,17 @@ model Image {
   processedAt     DateTime?
   /// A sentence a person can read, when the copies could not be made. The original is still safe.
   processingError String?
+  /// An earlier photo of the same studio with exactly the same original file (same SHA-256), found by
+  /// the worker. The studio is told, and decides which to keep.
+  duplicateOfId   String?
+  duplicateOf     Image?      @relation("Duplicates", fields: [duplicateOfId], references: [id], onDelete: SetNull)
+  duplicates      Image[]     @relation("Duplicates")
 
-  versions ImageVersion[]
+  versions   ImageVersion[]
+  shareLinks ShareLinkImage[]
+  likes      ShareLike[]
+  tags           ImageTag[]
+  downloadEvents DownloadEvent[]
 
   @@index([companyId, createdAt])
 }
@@ -99,6 +118,75 @@ model ImageVersion {
 
   @@unique([imageId, kind])
   @@index([companyId])
+  /// Finds an earlier upload of the same file.
+  @@index([companyId, sha256])
+}
+
+/// What a client may download from a share link.
+enum DownloadQuality {
+  /// The file exactly as uploaded.
+  ORIGINAL
+  /// A full-size JPEG at quality 90. For a RAW file, made from the largest picture inside it.
+  JPEG_COPY
+  /// A JPEG with a longest side of 3200 px, for screens and social media.
+  WEB_COPY
+}
+
+/// A private link that shows a chosen set of photos to a client. The link's address is not stored:
+/// it is derived from the id with a secret key (see apps/api/src/share-tokens.ts), so the database
+/// alone is not enough to open a gallery.
+model ShareLink {
+  id          String            @id @default(uuid(7))
+  companyId   String
+  company     Company           @relation(fields: [companyId], references: [id])
+  /// What the studio calls it, and the title the client sees, for example "Priya & Arjun, wedding".
+  name        String
+  createdById String
+  createdBy   User              @relation(fields: [createdById], references: [id])
+  /// After this moment the link shows "no longer available". Null: it does not expire.
+  expiresAt   DateTime?
+  /// Set when the studio turns the link off. It cannot be turned on again; make a new link.
+  revokedAt   DateTime?
+  /// The qualities the client may download. Empty: the client can only look.
+  downloads   DownloadQuality[] @default([ORIGINAL, JPEG_COPY, WEB_COPY])
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  images         ShareLinkImage[]
+  likes          ShareLike[]
+  downloadEvents DownloadEvent[]
+
+  @@index([companyId, createdAt])
+}
+
+/// One photo of a share link, in the order the client sees them.
+model ShareLinkImage {
+  shareLinkId String
+  shareLink   ShareLink @relation(fields: [shareLinkId], references: [id], onDelete: Cascade)
+  imageId     String
+  image       Image     @relation(fields: [imageId], references: [id])
+  companyId   String
+  company     Company   @relation(fields: [companyId], references: [id])
+  position    Int
+
+  @@id([shareLinkId, imageId])
+  @@index([imageId])
+}
+
+/// A heart a client put on a photo of a share link. Clients have no account: `visitorId` is a random id
+/// their browser keeps, so a like belongs to one browser. Names come with the CRM work.
+model ShareLike {
+  shareLinkId String
+  shareLink   ShareLink @relation(fields: [shareLinkId], references: [id], onDelete: Cascade)
+  imageId     String
+  image       Image     @relation(fields: [imageId], references: [id])
+  visitorId   String
+  companyId   String
+  company     Company   @relation(fields: [companyId], references: [id])
+  createdAt   DateTime  @default(now())
+
+  @@id([shareLinkId, imageId, visitorId])
+  @@index([shareLinkId, visitorId])
 }
 
 enum MembershipRole {
@@ -135,6 +223,7 @@ model User {
   sessions    Session[]
   accounts    Account[]
   memberships Membership[]
+  shareLinks  ShareLink[]
 }
 
 model Session {
@@ -180,4 +269,77 @@ model Verification {
   updatedAt  DateTime @default(now()) @updatedAt
 
   @@index([identifier])
+}
+
+/// A word the studio puts on photos to find them again, such as "ceremony" or "family". One studio's
+/// tags are its own.
+model Tag {
+  id        String     @id @default(uuid(7))
+  companyId String
+  company   Company    @relation(fields: [companyId], references: [id])
+  name      String
+  createdAt DateTime   @default(now())
+  images    ImageTag[]
+
+  @@unique([companyId, name])
+}
+
+model ImageTag {
+  imageId   String
+  image     Image   @relation(fields: [imageId], references: [id], onDelete: Cascade)
+  tagId     String
+  tag       Tag     @relation(fields: [tagId], references: [id], onDelete: Cascade)
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id])
+
+  @@id([imageId, tagId])
+  @@index([tagId])
+}
+
+/// A person a studio shares photos with. Clients have no account: they give their name (and, if they
+/// like, an email) in a gallery, the first time they like or download. This is the start of the CRM.
+model Client {
+  id        String          @id @default(uuid(7))
+  companyId String
+  company   Company         @relation(fields: [companyId], references: [id])
+  name      String
+  /// Optional. Two visitors who give the same email are the same client.
+  email     String?
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+  visitors  ClientVisitor[]
+
+  @@unique([companyId, email])
+  @@index([companyId])
+}
+
+/// Which client a browser's random visitor id belongs to, in one studio.
+model ClientVisitor {
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id])
+  visitorId String
+  clientId  String
+  client    Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([companyId, visitorId])
+  @@index([clientId])
+}
+
+/// One file a client downloaded from a share link: what, in which quality, when, and by which browser.
+model DownloadEvent {
+  id          String          @id @default(uuid(7))
+  companyId   String
+  company     Company         @relation(fields: [companyId], references: [id])
+  shareLinkId String
+  shareLink   ShareLink       @relation(fields: [shareLinkId], references: [id], onDelete: Cascade)
+  imageId     String
+  image       Image           @relation(fields: [imageId], references: [id], onDelete: Cascade)
+  quality     DownloadQuality
+  /// The browser's random id, when it sent one.
+  visitorId   String?
+  createdAt   DateTime        @default(now())
+
+  @@index([shareLinkId, createdAt])
+  @@index([companyId, createdAt])
 }

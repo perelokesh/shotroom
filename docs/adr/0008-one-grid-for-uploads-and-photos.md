@@ -23,6 +23,6 @@ Albums were planned next, but are postponed until the CRM work, where an album b
 
 - **Deleted files stay in storage.** Nothing frees the space yet. A clean-up job that removes the files of photos deleted more than 30 days ago comes with the hardening stage, and gives a natural "undo" window.
 - **The library shows the newest 200 photos only** (unchanged from Stage 4). Paging is the next thing to add when a studio has more.
-- An upload abandoned by closing the tab stays as an "Uploading…" tile that cannot be selected or deleted. A clean-up of old unfinished uploads comes with the same hardening job.
+- An upload abandoned by closing the tab stays as an "Uploading…" tile that cannot be selected or deleted. A clean-up of old unfinished uploads comes with the same hardening job. (Done in ADR 0009.)
 - There is no "Retry preview" for a photo the worker could not read; there is no case yet where a second try would help.
 - Albums, tags, upload quality presets and sharing are later stages. The selection bar is where their actions will go.

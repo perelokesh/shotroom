@@ -12,7 +12,10 @@ function setup(processImage: JobHandlerDeps['processImage'] = async () => 'proce
     giveUp: async (imageId, problem) => {
       gaveUp.push({ imageId, problem });
     },
-    log: { info: (message) => logged.push(message), error: (message) => logged.push(message) },
+    log: {
+      info: (message, fields) => logged.push(`${message} ${fields?.imageId}`),
+      error: (message) => logged.push(message),
+    },
   };
   return { deps, gaveUp, logged };
 }
@@ -25,7 +28,7 @@ describe('handleProcessImageJob', () => {
   it('processes the photo named in the job', async () => {
     const { deps, gaveUp, logged } = setup();
     await handleProcessImageJob(deps, { id: 'j1', data: { imageId: ID }, retryCount: 0 });
-    expect(logged).toEqual([`processed ${ID}`]);
+    expect(logged).toEqual([`photo processed ${ID}`]);
     expect(gaveUp).toEqual([]);
   });
 

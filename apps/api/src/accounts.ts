@@ -83,7 +83,31 @@ export interface AccountDeps {
 /** Answers "which studio is this request for?", or sends 401 (not signed in) or 403 (no studio yet). */
 export type StudioGuard = (request: FastifyRequest, reply: FastifyReply) => Promise<string | null>;
 
-export function createStudioGuard(deps: AccountDeps): StudioGuard {
+/** Like StudioGuard, and also says who is signed in (for records such as "who made this link"). */
+export type MemberGuard = (
+  request: FastifyRequest,
+  reply: FastifyReply,
+) => Promise<{ companyId: string; userId: string; role: Studio['role'] } | null>;
+
+export const OWNER_ONLY = 'Only the studio owner can do this.';
+
+/**
+ * Lets only the studio's owner through; a member gets 403. For actions that cannot be undone by a
+ * member, such as deleting photos or turning a client's link off.
+ */
+export function ownerOnly(guard: MemberGuard): MemberGuard {
+  return async (request, reply) => {
+    const member = await guard(request, reply);
+    if (!member) return null;
+    if (member.role !== 'OWNER') {
+      void fail(reply, 403, OWNER_ONLY);
+      return null;
+    }
+    return member;
+  };
+}
+
+export function createMemberGuard(deps: AccountDeps): MemberGuard {
   return async (request, reply) => {
     const session = await deps.auth.getSession(toHeaders(request));
     if (!session) {
@@ -95,8 +119,16 @@ export function createStudioGuard(deps: AccountDeps): StudioGuard {
       void fail(reply, 403, 'Create your studio first.');
       return null;
     }
-    return studio.id;
+    return { companyId: studio.id, userId: session.userId, role: studio.role };
   };
+}
+
+export function createStudioGuard(
+  deps: AccountDeps,
+  options: { ownerOnly?: boolean } = {},
+): StudioGuard {
+  const member = options.ownerOnly ? ownerOnly(createMemberGuard(deps)) : createMemberGuard(deps);
+  return async (request, reply) => (await member(request, reply))?.companyId ?? null;
 }
 
 /** Login routes (handled by Better Auth), plus /me and /studio. */

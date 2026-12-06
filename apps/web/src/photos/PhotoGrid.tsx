@@ -1,11 +1,13 @@
+import type { LibraryPhoto } from '@shotroom/shared';
 import { useState } from 'react';
-import { formatBytes } from '../upload/format';
 import { PhotoDialog } from './PhotoDialog';
-import { isSelectable, tileMessage, uploadMessage, type LocalUpload, type Tile } from './photos';
+import { isSelectable, tileGroup, uploadMessage, type LocalUpload, type Tile } from './photos';
 
 /**
- * Every photo as a thumbnail, with this page's uploads first. A photo opens large when it is chosen;
- * while selecting, choosing a photo selects it instead.
+ * Every photo as a square picture, with this page's uploads first. Names show on hover or focus,
+ * and a small mark in the corner says when a photo is on its way or needs attention; the details
+ * are in the photo view. A photo opens large when it is chosen; while selecting, choosing a photo
+ * selects it instead.
  */
 export function PhotoGrid({
   tiles,
@@ -23,12 +25,13 @@ export function PhotoGrid({
   onRemove: (upload: LocalUpload) => void;
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
-  const openTile = tiles.find((tile) => tile.type === 'photo' && tile.photo.id === openId);
-  const open = openTile?.type === 'photo' ? openTile.photo : null;
+  // The photo view moves through every photo of the grid, in its order.
+  const photos = tiles.flatMap((tile) => (tile.type === 'photo' ? [tile.photo] : []));
+  const openIndex = photos.findIndex((photo) => photo.id === openId);
 
   return (
     <>
-      <ul className="grid">
+      <ul className="lib-grid">
         {tiles.map((tile) =>
           tile.type === 'upload' ? (
             <UploadTile key={tile.key} upload={tile.upload} onRetry={onRetry} onRemove={onRemove} />
@@ -44,9 +47,44 @@ export function PhotoGrid({
           ),
         )}
       </ul>
-      {open && !selecting && <PhotoDialog photo={open} onClose={() => setOpenId(null)} />}
+      {openIndex >= 0 && !selecting && (
+        <PhotoDialog
+          photos={photos}
+          index={openIndex}
+          onMove={(index) => setOpenId(photos[index]?.id ?? null)}
+          onClose={() => setOpenId(null)}
+        />
+      )}
     </>
   );
+}
+
+/** The corner mark: nothing for a ready photo. */
+function StatusMark({ photo }: { photo: LibraryPhoto }) {
+  const group = tileGroup({ type: 'photo', key: photo.id, photo });
+  if (photo.deletedAt) return null;
+  if (group === 'processing') {
+    return (
+      <span className="lib-mark busy" title="Preparing">
+        <span className="visually-hidden">Preparing</span>
+      </span>
+    );
+  }
+  if (photo.duplicateOf && group === 'ready' && !photo.problem) {
+    return (
+      <span className="lib-mark same" title={`Same file as ${photo.duplicateOf.originalFilename}`}>
+        =<span className="visually-hidden">Uploaded twice</span>
+      </span>
+    );
+  }
+  if (group === 'attention' || photo.problem) {
+    return (
+      <span className="lib-mark warn" title={photo.problem ?? 'Needs attention'}>
+        !<span className="visually-hidden">Needs attention</span>
+      </span>
+    );
+  }
+  return null;
 }
 
 function PhotoTile({
@@ -63,45 +101,59 @@ function PhotoTile({
   onToggle: () => void;
 }) {
   const { photo } = tile;
-  const picture = photo.thumbnailUrl ? (
-    <img src={photo.thumbnailUrl} alt={photo.originalFilename} loading="lazy" />
-  ) : (
-    <span className="tile-message">{tileMessage(photo)}</span>
-  );
   const canSelect = selecting && isSelectable(tile);
+  const content = (
+    <>
+      {photo.thumbnailUrl ? (
+        <img src={photo.thumbnailUrl} alt="" loading="lazy" decoding="async" />
+      ) : (
+        <span className="lib-empty" aria-hidden="true">
+          {photo.kind}
+        </span>
+      )}
+      <span className="lib-name">{photo.originalFilename}</span>
+      <StatusMark photo={photo} />
+      {canSelect && (
+        <span className="lib-check" aria-hidden="true">
+          {selected && (
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+            >
+              <path d="M20 6 9 17l-5-5" />
+            </svg>
+          )}
+        </span>
+      )}
+    </>
+  );
 
   return (
-    <li className={selected ? 'tile selected' : 'tile'}>
+    <li className={selected ? 'lib-tile selected' : 'lib-tile'}>
       {canSelect ? (
         <button
           type="button"
-          className="tile-picture"
+          className="lib-picture"
           aria-pressed={selected}
           aria-label={`Select ${photo.originalFilename}`}
           onClick={onToggle}
         >
-          {picture}
-          <span className="tile-check" aria-hidden="true">
-            {selected ? '✓' : ''}
-          </span>
+          {content}
         </button>
-      ) : !selecting && photo.previewState === 'READY' ? (
+      ) : (
         <button
           type="button"
-          className="tile-picture"
+          className="lib-picture"
           onClick={onOpen}
           aria-label={`Open ${photo.originalFilename}`}
         >
-          {picture}
+          {content}
         </button>
-      ) : (
-        <div className="tile-picture">{picture}</div>
       )}
-      <p className="tile-name">{photo.originalFilename}</p>
-      <p className="tile-meta">
-        {photo.kind} · {formatBytes(photo.bytes)}
-      </p>
-      {photo.problem && <p className="tile-problem">{photo.problem}</p>}
     </li>
   );
 }
@@ -116,31 +168,28 @@ function UploadTile({
   onRemove: (upload: LocalUpload) => void;
 }) {
   const failed = upload.status === 'failed';
+  const sending = upload.status === 'uploading' || upload.status === 'waiting';
   return (
-    <li className={`tile upload-tile ${upload.status}`}>
-      <div className="tile-picture">
-        <span className="tile-message">{uploadMessage(upload)}</span>
-        {(upload.status === 'uploading' || upload.status === 'waiting') && (
+    <li className={`lib-tile lib-upload ${upload.status}`}>
+      <div className="lib-picture" title={upload.name}>
+        <span className="lib-upload-text">{uploadMessage(upload)}</span>
+        {sending && (
           <progress
-            className="tile-progress"
             max={upload.bytes}
             value={upload.loaded}
             aria-label={`Uploading ${upload.name}`}
           />
         )}
+        <span className="lib-name">{upload.name}</span>
+        {upload.status !== 'done' && (
+          <span className="lib-upload-actions">
+            {failed && <button onClick={() => onRetry(upload)}>Retry</button>}
+            <button className="quiet" onClick={() => onRemove(upload)}>
+              {failed ? 'Remove' : 'Cancel'}
+            </button>
+          </span>
+        )}
       </div>
-      <p className="tile-name">{upload.name}</p>
-      <p className="tile-meta">
-        {upload.kind ?? 'File'} · {formatBytes(upload.bytes)}
-      </p>
-      {upload.status !== 'done' && (
-        <p className="tile-actions">
-          {failed && <button onClick={() => onRetry(upload)}>Retry</button>}
-          <button className="quiet" onClick={() => onRemove(upload)}>
-            {failed ? 'Remove' : 'Cancel'}
-          </button>
-        </p>
-      )}
     </li>
   );
 }

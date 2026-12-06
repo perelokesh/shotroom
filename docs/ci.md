@@ -4,15 +4,19 @@ Every pull request is checked automatically on GitHub. You do not log in to anyt
 
 ## What runs
 
-| Workflow          | When                             | What it does                                                           | Required to merge?    |
-| ----------------- | -------------------------------- | ---------------------------------------------------------------------- | --------------------- |
-| `ci.yml`          | Every pull request, push to main | Lint and format, type check, tests, build. The last job is `ci-ok`.    | Yes: `ci-ok`          |
-| `secret-scan.yml` | Every pull request, push to main | Scans the whole git history for passwords and keys (gitleaks).         | Yes, once stable      |
-| `pr-title.yml`    | Every pull request               | Checks the title looks like `type(scope): summary`.                    | Yes: `Check PR title` |
-| `audit.yml`       | Mondays, and on demand           | Checks locked production dependencies against known vulnerabilities.   | No                    |
-| Dependabot        | Mondays                          | Opens one grouped pull request for dependency updates, one for actions | No                    |
+| Workflow          | When                             | What it does                                                                                 | Required to merge?    |
+| ----------------- | -------------------------------- | -------------------------------------------------------------------------------------------- | --------------------- |
+| `ci.yml`          | Every pull request, push to main | Lint and format, type check, tests, build, and Integration (below). The last job is `ci-ok`. | Yes: `ci-ok`          |
+| `secret-scan.yml` | Every pull request, push to main | Scans the whole git history for passwords and keys (gitleaks).                               | Yes, once stable      |
+| `pr-title.yml`    | Every pull request               | Checks the title looks like `type(scope): summary`.                                          | Yes: `Check PR title` |
+| `audit.yml`       | Mondays, and on demand           | Checks locked production dependencies against known vulnerabilities.                         | No                    |
+| Dependabot        | Mondays                          | Opens one grouped pull request for dependency updates, one for actions                       | No                    |
 
 `.github/actions/setup/action.yml` is the shared setup (Node from `.nvmrc`, pnpm from `package.json`, cached install). Every CI job uses it.
+
+### The Integration job
+
+It starts Postgres, SeaweedFS and Mailpit with `docker compose`, writes a `.env` from `.env.example` with a throwaway `BETTER_AUTH_SECRET`, applies the migrations and checks they match `schema.prisma` (`pnpm db:check`), then runs `pnpm dev` and, against it, `pnpm verify` (the six verify scripts) and `pnpm e2e` (Playwright, Chromium). When it fails, the log of the apps is printed and the Playwright report is kept as an artifact for 7 days. Locally: `pnpm services:up`, `pnpm dev`, then `pnpm verify` and `pnpm e2e`.
 
 ## Reading a failure
 
