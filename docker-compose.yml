@@ -32,7 +32,7 @@ services:
 
   # Catches every email the apps send and shows it at http://localhost:8025. Nothing is delivered.
   mail:
-    image: axllent/mailpit:v1.27
+    image: axllent/mailpit:v1.34
     restart: unless-stopped
     ports:
       - '1025:1025'
