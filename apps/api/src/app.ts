@@ -53,6 +53,19 @@ export function redactShareTokens(url: string): string {
   return url.replace(/^\/public\/shares\/[^/?#]+/, '/public/shares/[token]');
 }
 
+/**
+ * The address of a request as it may appear in a log: without the keys some addresses carry.
+ * Besides galleries, these are the links in account emails: "/auth/reset-password/<token>" and
+ * "/auth/verify-email?token=<token>". Login addresses lose their whole query, so a parameter that
+ * Better Auth adds later cannot leak either.
+ */
+export function redactUrl(url: string): string {
+  if (!url.startsWith('/auth/')) return redactShareTokens(url);
+  return url
+    .replace(/[?#].*$/s, '?[redacted]')
+    .replace(/^\/auth\/reset-password\/[^?]+/, '/auth/reset-password/[token]');
+}
+
 export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({
     logger:
@@ -60,11 +73,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         ? false
         : {
             level: deps.env.NODE_ENV === 'production' ? 'info' : 'debug',
-            // A gallery address is a key. It never goes into a log.
+            // Gallery addresses and the links in account emails are keys. They never go into a log.
             serializers: {
               req: (request: { method: string; url: string }) => ({
                 method: request.method,
-                url: redactShareTokens(request.url),
+                url: redactUrl(request.url),
               }),
             },
           },

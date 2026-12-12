@@ -1,6 +1,6 @@
 import { readinessSchema } from '@shotroom/shared';
 import { afterEach, describe, expect, it } from 'vitest';
-import { buildApp, redactShareTokens } from './app';
+import { buildApp, redactShareTokens, redactUrl } from './app';
 
 const env = { NODE_ENV: 'test' as const, WEB_ORIGIN: 'http://localhost:5173' };
 const ok = async () => {};
@@ -119,5 +119,28 @@ describe('redactShareTokens', () => {
       '/public/shares/[token]/photos/1/download?quality=ORIGINAL',
     );
     expect(redactShareTokens('/images')).toBe('/images');
+  });
+});
+
+describe('redactUrl', () => {
+  it('keeps password reset tokens out of the logs', () => {
+    expect(redactUrl('/auth/reset-password/s3cret?callbackURL=%2Freset-password')).toBe(
+      '/auth/reset-password/[token]?[redacted]',
+    );
+    expect(redactUrl('/auth/reset-password/s3cret')).toBe('/auth/reset-password/[token]');
+  });
+
+  it('keeps email confirmation tokens out of the logs', () => {
+    expect(redactUrl('/auth/verify-email?token=s3cret&callbackURL=%2F')).toBe(
+      '/auth/verify-email?[redacted]',
+    );
+    expect(redactUrl('/auth/verify-email?callbackURL=%2F&token=s3cret')).not.toContain('s3cret');
+  });
+
+  it('still redacts gallery addresses and leaves other addresses readable', () => {
+    expect(redactUrl('/public/shares/abc/photos/1')).toBe('/public/shares/[token]/photos/1');
+    expect(redactUrl('/auth/sign-in/email')).toBe('/auth/sign-in/email');
+    expect(redactUrl('/auth/reset-password')).toBe('/auth/reset-password');
+    expect(redactUrl('/images?tag=ceremony')).toBe('/images?tag=ceremony');
   });
 });
