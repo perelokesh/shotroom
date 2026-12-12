@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 800" width="1500" height="800" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#3a4046"/></marker>
+<marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#8a9199"/></marker></defs>
+<rect width="1500" height="800" fill="#f7f7f4"/>
+<text x="60" y="64" font-size="30" font-weight="600" fill="#14171a">Shotroom: how the studio side works</text>
+<text x="60" y="98" font-size="18" fill="#5b6269">From upload to knowing which client chose which photo</text>
+<text x="60" y="122" font-size="14" font-weight="600" fill="#8a9199" letter-spacing="1">STUDIO</text>
+<text x="60" y="472" font-size="14" font-weight="600" fill="#8a9199" letter-spacing="1">CLIENT</text>
+<rect x="60" y="140" width="300" height="150" rx="16" fill="#ffffff" stroke="#d3d6d0" stroke-width="1.5"/>
+<circle cx="96" cy="180" r="16" fill="#c9301f"/>
+<text x="96" y="186" font-size="17" font-weight="700" fill="#fff" text-anchor="middle">1</text>
+<text x="124" y="187" font-size="22" font-weight="600" fill="#14171a">Upload</text>
+<text x="84" y="230" font-size="17" fill="#3a4046">Studio drops in RAW, JPEG</text>
+<text x="84" y="256" font-size="17" fill="#3a4046">and iPhone photos</text>
+<rect x="420" y="140" width="300" height="150" rx="16" fill="#ffffff" stroke="#d3d6d0" stroke-width="1.5"/>
+<circle cx="456" cy="180" r="16" fill="#c9301f"/>
+<text x="456" y="186" font-size="17" font-weight="700" fill="#fff" text-anchor="middle">2</text>
+<text x="484" y="187" font-size="22" font-weight="600" fill="#14171a">Photo storage</text>
+<text x="444" y="230" font-size="17" fill="#3a4046">Originals kept untouched,</text>
+<text x="444" y="256" font-size="17" fill="#3a4046">plus light viewing copies</text>
+<rect x="780" y="140" width="300" height="150" rx="16" fill="#ffffff" stroke="#d3d6d0" stroke-width="1.5"/>
+<circle cx="816" cy="180" r="16" fill="#c9301f"/>
+<text x="816" y="186" font-size="17" font-weight="700" fill="#fff" text-anchor="middle">3</text>
+<text x="844" y="187" font-size="22" font-weight="600" fill="#14171a">Processing</text>
+<text x="804" y="230" font-size="17" fill="#3a4046">Makes the viewing copies,</text>
+<text x="804" y="256" font-size="17" fill="#3a4046">checks every file is whole</text>
+<rect x="1140" y="140" width="300" height="150" rx="16" fill="#ffffff" stroke="#d3d6d0" stroke-width="1.5"/>
+<circle cx="1176" cy="180" r="16" fill="#c9301f"/>
+<text x="1176" y="186" font-size="17" font-weight="700" fill="#fff" text-anchor="middle">4</text>
+<text x="1204" y="187" font-size="22" font-weight="600" fill="#14171a">Studio records</text>
+<text x="1164" y="230" font-size="17" fill="#3a4046">Photos, tags, galleries</text>
+<text x="1164" y="256" font-size="17" fill="#3a4046">and client records</text>
+<rect x="1140" y="490" width="300" height="150" rx="16" fill="#ffffff" stroke="#d3d6d0" stroke-width="1.5"/>
+<circle cx="1176" cy="530" r="16" fill="#c9301f"/>
+<text x="1176" y="536" font-size="17" font-weight="700" fill="#fff" text-anchor="middle">5</text>
+<text x="1204" y="537" font-size="22" font-weight="600" fill="#14171a">Share link</text>
+<text x="1164" y="580" font-size="17" fill="#3a4046">Studio picks photos and</text>
+<text x="1164" y="606" font-size="17" fill="#3a4046">sends one private link</text>
+<rect x="780" y="490" width="300" height="150" rx="16" fill="#ffffff" stroke="#d3d6d0" stroke-width="1.5"/>
+<circle cx="816" cy="530" r="16" fill="#c9301f"/>
+<text x="816" y="536" font-size="17" font-weight="700" fill="#fff" text-anchor="middle">6</text>
+<text x="844" y="537" font-size="22" font-weight="600" fill="#14171a">Client gallery</text>
+<text x="804" y="580" font-size="17" fill="#3a4046">Opens with no account,</text>
+<text x="804" y="606" font-size="17" fill="#3a4046">fast light copies</text>
+<rect x="420" y="490" width="300" height="150" rx="16" fill="#ffffff" stroke="#d3d6d0" stroke-width="1.5"/>
+<circle cx="456" cy="530" r="16" fill="#c9301f"/>
+<text x="456" y="536" font-size="17" font-weight="700" fill="#fff" text-anchor="middle">7</text>
+<text x="484" y="537" font-size="22" font-weight="600" fill="#14171a">Like or download</text>
+<text x="444" y="580" font-size="17" fill="#3a4046">Client leaves their name</text>
+<text x="444" y="606" font-size="17" fill="#3a4046">the first time</text>
+<rect x="60" y="490" width="300" height="150" rx="16" fill="#ffffff" stroke="#d3d6d0" stroke-width="1.5"/>
+<circle cx="96" cy="530" r="16" fill="#c9301f"/>
+<text x="96" y="536" font-size="17" font-weight="700" fill="#fff" text-anchor="middle">8</text>
+<text x="124" y="537" font-size="22" font-weight="600" fill="#14171a">Client record (CRM)</text>
+<text x="84" y="580" font-size="17" fill="#3a4046">Studio sees who liked and</text>
+<text x="84" y="606" font-size="17" fill="#3a4046">downloaded which photos</text>
+<line x1="362" y1="215" x2="416" y2="215" stroke="#3a4046" stroke-width="2.5" marker-end="url(#a)"/>
+<line x1="722" y1="215" x2="776" y2="215" stroke="#3a4046" stroke-width="2.5" marker-end="url(#a)"/>
+<line x1="1082" y1="215" x2="1136" y2="215" stroke="#3a4046" stroke-width="2.5" marker-end="url(#a)"/>
+<line x1="1290" y1="292" x2="1290" y2="486" stroke="#3a4046" stroke-width="2.5" marker-end="url(#a)"/>
+<line x1="1138" y1="565" x2="1084" y2="565" stroke="#3a4046" stroke-width="2.5" marker-end="url(#a)"/>
+<line x1="778" y1="565" x2="724" y2="565" stroke="#3a4046" stroke-width="2.5" marker-end="url(#a)"/>
+<line x1="418" y1="565" x2="364" y2="565" stroke="#3a4046" stroke-width="2.5" marker-end="url(#a)"/>
+<line x1="540" y1="292" x2="540" y2="486" stroke="#8a9199" stroke-width="2" stroke-dasharray="6 6" marker-end="url(#b)"/>
+<line x1="680" y1="292" x2="880" y2="486" stroke="#8a9199" stroke-width="2" stroke-dasharray="6 6" marker-end="url(#b)"/>
+<text x="525" y="392" font-size="15" fill="#5b6269" text-anchor="end">Original file,</text>
+<text x="525" y="412" font-size="15" fill="#5b6269" text-anchor="end">only when downloaded</text>
+<text x="808" y="380" font-size="15" fill="#5b6269">Light copies,</text>
+<text x="808" y="400" font-size="15" fill="#5b6269">for fast viewing</text>
+<text x="1310" y="392" font-size="15" fill="#5b6269">Studio shares</text>
+<line x1="60" y1="700" x2="1440" y2="700" stroke="#d3d6d0"/>
+<line x1="60" y1="742" x2="110" y2="742" stroke="#3a4046" stroke-width="2.5" marker-end="url(#a)"/><text x="122" y="748" font-size="16" fill="#3a4046">Steps in order</text>
+<line x1="300" y1="742" x2="350" y2="742" stroke="#8a9199" stroke-width="2" stroke-dasharray="6 6" marker-end="url(#b)"/><text x="362" y="748" font-size="16" fill="#3a4046">Photos sent straight from storage, through private links that expire after an hour</text>
+</svg>
