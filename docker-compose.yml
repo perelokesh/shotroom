@@ -21,7 +21,7 @@ services:
 
   # S3-compatible storage. "mini" runs everything in one container and creates the bucket.
   storage:
-    image: chrislusf/seaweedfs:4.56
+    image: chrislusf/seaweedfs:4.57
     restart: unless-stopped
     command: mini -dir=/data -s3.config=/etc/seaweedfs/s3.json -bucket=${S3_BUCKET:-shotroom-dev}
     ports:
