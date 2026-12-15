@@ -1,4 +1,4 @@
-import type { Prisma, PrismaClient } from '@shotroom/db';
+import type { Db, Prisma, PrismaClient } from '@shotroom/db';
 import {
   DELETED_KEPT_DAYS,
   type LibraryCounts,
@@ -194,7 +194,11 @@ export interface DeleteResult {
   unfinished: { storageKey: string; uploadId: string }[];
 }
 
-export function createPrismaImageRepo(prisma: PrismaClient): ImageRepo {
+export function createPrismaImageRepo(prisma: Db): ImageRepo {
+  // Recently deleted is the one list that shows deleted photos. Its `where` keeps it to the restore window.
+  const imagesFor = (view: LibraryView) =>
+    view === 'deleted' ? prisma.$withDeleted().image : (prisma.image as PrismaClient['image']);
+
   return {
     async createImage({ companyId, originalFilename, kind }) {
       const image = await prisma.image.create({
@@ -258,7 +262,7 @@ export function createPrismaImageRepo(prisma: PrismaClient): ImageRepo {
           }
         : viewWhere(companyId, view, tag);
       // One more than asked, to know whether another page follows.
-      const images = await prisma.image.findMany({
+      const images = await imagesFor(view).findMany({
         where,
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: limit + 1,
@@ -283,7 +287,7 @@ export function createPrismaImageRepo(prisma: PrismaClient): ImageRepo {
     async counts(companyId) {
       const [all, processing, attention, deleted] = await Promise.all(
         (['all', 'processing', 'attention', 'deleted'] as const).map((view) =>
-          prisma.image.count({ where: viewWhere(companyId, view) }),
+          imagesFor(view).count({ where: viewWhere(companyId, view) }),
         ),
       );
       return { all: all!, processing: processing!, attention: attention!, deleted: deleted! };

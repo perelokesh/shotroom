@@ -1,4 +1,4 @@
-import type { ImageVersionKind, PrismaClient } from '@shotroom/db';
+import type { Db, ImageVersionKind } from '@shotroom/db';
 import type { DownloadQuality } from '@shotroom/shared';
 
 /** A share link as the database holds it. */
@@ -199,7 +199,7 @@ function toSource(image: {
   };
 }
 
-export function createPrismaShareRepo(prisma: PrismaClient): ShareRepo {
+export function createPrismaShareRepo(prisma: Db): ShareRepo {
   return {
     async create({ companyId, userId, name, imageIds, expiresAt, downloads }) {
       return prisma.$transaction(async (tx) => {

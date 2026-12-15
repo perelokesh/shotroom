@@ -1,10 +1,10 @@
-import type { PrismaClient } from '@shotroom/db';
+import type { Db } from '@shotroom/db';
 import type { AbandonedUploadsRepo } from './abandoned-uploads';
 import type { CopyKind, CopyRepo } from './make-copy';
 import type { PurgeRepo } from './purge-deleted';
 import type { ImageToProcess, ProcessedImage, ProcessingRepo, StoredCopy } from './process-image';
 
-export function createPrismaProcessingRepo(prisma: PrismaClient): ProcessingRepo {
+export function createPrismaProcessingRepo(prisma: Db): ProcessingRepo {
   return {
     async find(imageId) {
       const image = await prisma.image.findFirst({
@@ -101,7 +101,7 @@ export function createPrismaProcessingRepo(prisma: PrismaClient): ProcessingRepo
   };
 }
 
-export function createPrismaAbandonedUploadsRepo(prisma: PrismaClient): AbandonedUploadsRepo {
+export function createPrismaAbandonedUploadsRepo(prisma: Db): AbandonedUploadsRepo {
   return {
     async listAbandoned({ olderThanSeconds, limit }) {
       // Deleted photos are included: their parts take space all the same.
@@ -137,7 +137,7 @@ export function createPrismaAbandonedUploadsRepo(prisma: PrismaClient): Abandone
   };
 }
 
-export function createPrismaCopyRepo(prisma: PrismaClient): CopyRepo {
+export function createPrismaCopyRepo(prisma: Db): CopyRepo {
   return {
     async findForCopy(imageId) {
       const image = await prisma.image.findFirst({
@@ -177,10 +177,12 @@ export function createPrismaCopyRepo(prisma: PrismaClient): CopyRepo {
   };
 }
 
-export function createPrismaPurgeRepo(prisma: PrismaClient): PurgeRepo {
+export function createPrismaPurgeRepo(prisma: Db): PurgeRepo {
+  // The purge is about deleted photos, so it reads without the soft-delete filter.
+  const everything = prisma.$withDeleted();
   return {
     async listExpired({ deletedBefore, limit }) {
-      const images = await prisma.image.findMany({
+      const images = await everything.image.findMany({
         where: { deletedAt: { lt: deletedBefore } },
         orderBy: { deletedAt: 'asc' },
         take: limit,
@@ -193,7 +195,7 @@ export function createPrismaPurgeRepo(prisma: PrismaClient): PurgeRepo {
     },
 
     async remove(imageId, deletedBefore) {
-      return prisma.$transaction(async (tx) => {
+      return everything.$transaction(async (tx) => {
         const still = await tx.image.findFirst({
           where: { id: imageId, deletedAt: { lt: deletedBefore } },
           select: { id: true },

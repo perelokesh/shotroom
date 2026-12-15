@@ -68,8 +68,9 @@ jobs:
       - name: Write .env for CI
         run: |
           cp .env.example .env
-          # A throwaway secret for this run only.
+          # Throwaway secrets for this run only.
           sed -i "s|^BETTER_AUTH_SECRET=.*|BETTER_AUTH_SECRET=$(openssl rand -base64 32)|" .env
+          sed -i "s|^SHARE_TOKEN_SECRET=.*|SHARE_TOKEN_SECRET=$(openssl rand -base64 32)|" .env
 
       - name: Apply migrations, and check they match schema.prisma
         run: |

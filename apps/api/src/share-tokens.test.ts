@@ -1,3 +1,4 @@
+import { parseEnv } from '@shotroom/config';
 import { describe, expect, it } from 'vitest';
 import { createShareTokens } from './share-tokens';
 
@@ -30,6 +31,25 @@ describe('share tokens', () => {
   it('refuses a token made with another secret', () => {
     const other = createShareTokens('another-secret-of-at-least-thirty-two-chars');
     expect(tokens.idFromToken(other.tokenFor(ID))).toBeNull();
+  });
+
+  it('works with SHARE_TOKEN_SECRET and refuses tokens made with BETTER_AUTH_SECRET', () => {
+    const env = parseEnv({
+      WEB_ORIGIN: 'http://localhost:5173',
+      DATABASE_URL: 'postgresql://u:p@localhost:5433/db',
+      S3_ENDPOINT: 'http://localhost:8333',
+      S3_PUBLIC_ENDPOINT: 'http://localhost:8333',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'key',
+      S3_SECRET_ACCESS_KEY: 'secret',
+      S3_BUCKET: 'bucket-dev',
+      BETTER_AUTH_SECRET: 'the-login-secret-of-at-least-32-characters',
+      SHARE_TOKEN_SECRET: 'the-share-secret-of-at-least-32-characters',
+    });
+    const current = createShareTokens(env.SHARE_TOKEN_SECRET);
+    const old = createShareTokens(env.BETTER_AUTH_SECRET);
+    expect(current.idFromToken(current.tokenFor(ID))).toBe(ID);
+    expect(current.idFromToken(old.tokenFor(ID))).toBeNull();
   });
 
   it('refuses anything that is not a token', () => {

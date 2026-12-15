@@ -20,7 +20,8 @@ import { fail } from './http';
 import { registerUploadRoutes, type UploadDeps } from './uploads';
 
 export interface AppDeps {
-  env: Pick<Env, 'NODE_ENV' | 'WEB_ORIGIN'>;
+  /** TRUST_PROXY left out means false: only the connection's own address counts. */
+  env: Pick<Env, 'NODE_ENV' | 'WEB_ORIGIN'> & Partial<Pick<Env, 'TRUST_PROXY'>>;
   /** Each check resolves when healthy and throws when not. */
   checkDatabase: () => Promise<void>;
   checkStorage: () => Promise<void>;
@@ -68,6 +69,8 @@ export function redactUrl(url: string): string {
 
 export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({
+    // Decides request.ip, which the rate limit counts by.
+    trustProxy: deps.env.TRUST_PROXY ?? false,
     logger:
       deps.env.NODE_ENV === 'test'
         ? false

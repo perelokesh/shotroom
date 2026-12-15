@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@shotroom/db';
+import type { Db } from '@shotroom/db';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '@shotroom/shared';
 import { betterAuth } from 'better-auth';
 import { prismaAdapter } from 'better-auth/adapters/prisma';
@@ -6,7 +6,7 @@ import type { AuthPort } from './accounts';
 import { accountMails, type Mailer } from './mail';
 
 export interface AuthSettings {
-  prisma: PrismaClient;
+  prisma: Db;
   /** At least 32 random characters. Signs the login cookies. */
   secret: string;
   /** Where the web app runs, for example http://localhost:5173. */

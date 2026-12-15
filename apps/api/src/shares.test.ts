@@ -183,7 +183,10 @@ afterEach(async () => {
   await app.close();
 });
 
-function setup(photos: Photo[], options: { jobs?: Partial<JobQueue> } = {}) {
+function setup(
+  photos: Photo[],
+  options: { jobs?: Partial<JobQueue>; trustProxy?: boolean | string[] } = {},
+) {
   const { repo, links } = memoryShares(photos);
   const copies: string[] = [];
   const clock = { now: START };
@@ -199,7 +202,7 @@ function setup(photos: Photo[], options: { jobs?: Partial<JobQueue> } = {}) {
     ...options.jobs,
   };
   app = buildApp({
-    env,
+    env: { ...env, TRUST_PROXY: options.trustProxy },
     checkDatabase: ok,
     checkStorage: ok,
     accounts: fakeAccounts().accounts,
@@ -475,6 +478,41 @@ describe('protection', () => {
       expect((await send({ method: 'GET', url }, null)).statusCode).toBe(404);
     }
     expect((await send({ method: 'GET', url }, null)).statusCode).toBe(429);
+  });
+
+  describe('behind a proxy', () => {
+    const url = `/public/shares/${'x'.repeat(43)}`;
+    const visit = async (forwardedFor: string) =>
+      (await app.inject({ method: 'GET', url, headers: { 'x-forwarded-for': forwardedFor } }))
+        .statusCode;
+    const useUpLimit = async (forwardedFor: string) => {
+      for (let i = 0; i < PUBLIC_REQUESTS_PER_MINUTE; i++) await visit(forwardedFor);
+    };
+
+    it('counts visitors separately when TRUST_PROXY is set', async () => {
+      setup([], { trustProxy: true });
+      await useUpLimit('203.0.113.1');
+      expect(await visit('203.0.113.1')).toBe(429);
+      expect(await visit('203.0.113.2')).toBe(404);
+    });
+
+    it('counts them separately when the proxy is on the list (inject connects from 127.0.0.1)', async () => {
+      setup([], { trustProxy: ['127.0.0.0/8'] });
+      await useUpLimit('203.0.113.1');
+      expect(await visit('203.0.113.1')).toBe(429);
+      expect(await visit('203.0.113.2')).toBe(404);
+      // An address the visitor wrote in front of the one the proxy added does not help.
+      expect(await visit('198.51.100.9, 203.0.113.1')).toBe(429);
+    });
+
+    it('ignores the header when the proxy is not trusted, so it cannot be used to dodge the limit', async () => {
+      for (const trustProxy of [false, ['10.0.0.0/8']]) {
+        setup([], { trustProxy });
+        await useUpLimit('203.0.113.1');
+        expect(await visit('203.0.113.2')).toBe(429);
+        await app.close();
+      }
+    });
   });
 
   it('sends protective headers', async () => {
