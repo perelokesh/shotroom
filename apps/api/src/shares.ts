@@ -19,6 +19,11 @@ export interface LinkRow {
   expiresAt: Date | null;
   revokedAt: Date | null;
   downloads: DownloadQuality[];
+  /**
+   * The database's clock when the link was read. Expiry is judged against it, not the API's clock,
+   * so every API instance agrees on the moment a link ends.
+   */
+  checkedAt: Date;
 }
 
 /** What a client may see through one link, before addresses are signed. */
@@ -92,6 +97,17 @@ export interface ShareRepo {
   list(companyId: string): Promise<ShareRow[]>;
   /** Turns a link off. False when the studio has no such link, or it was already off. */
   revoke(companyId: string, shareLinkId: string): Promise<boolean>;
+  /**
+   * Changes when a link ends and what clients may download. `expiresInDays` counts from the
+   * database's clock; null means no end date; left out keeps the current one. Null when the studio
+   * has no such link or it was turned off (a turned-off link stays off).
+   */
+  update(input: {
+    companyId: string;
+    shareLinkId: string;
+    expiresInDays?: number | null;
+    downloads?: DownloadQuality[];
+  }): Promise<ShareRow | null>;
   /** A link's state and what it allows, or null when it does not exist (or its studio was removed). */
   findLink(shareLinkId: string): Promise<LinkRow | null>;
   /**
@@ -199,6 +215,15 @@ function toSource(image: {
   };
 }
 
+/** The database's clock, optionally some days ahead. */
+async function databaseNow(db: Db, plusDays = 0): Promise<Date> {
+  const [row] = await db.$queryRaw<
+    { at: Date }[]
+  >`SELECT now() + make_interval(days => ${plusDays}::int) AS at`;
+  if (!row) throw new Error('the database did not tell the time');
+  return row.at;
+}
+
 export function createPrismaShareRepo(prisma: Db): ShareRepo {
   return {
     async create({ companyId, userId, name, imageIds, expiresAt, downloads }) {
@@ -245,18 +270,45 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
       return result.count > 0;
     },
 
-    async findLink(shareLinkId) {
-      const link = await prisma.shareLink.findUnique({
-        where: { id: shareLinkId },
-        select: {
-          expiresAt: true,
-          revokedAt: true,
-          downloads: true,
-          company: { select: { deletedAt: true } },
-        },
+    async update({ companyId, shareLinkId, expiresInDays, downloads }) {
+      const data: { expiresAt?: Date | null; downloads?: DownloadQuality[] } = {};
+      if (downloads !== undefined) data.downloads = downloads;
+      if (expiresInDays !== undefined) {
+        data.expiresAt = expiresInDays === null ? null : await databaseNow(prisma, expiresInDays);
+      }
+      // Scoped to the studio and to links still on, in the same statement as the change.
+      const result = await prisma.shareLink.updateMany({
+        where: { id: shareLinkId, companyId, revokedAt: null },
+        data,
       });
+      if (result.count === 0) return null;
+      const link = await prisma.shareLink.findFirst({
+        where: { id: shareLinkId, companyId },
+        select: SHARE_SELECT,
+      });
+      return link ? toShareRow(link) : null;
+    },
+
+    async findLink(shareLinkId) {
+      const [link, checkedAt] = await Promise.all([
+        prisma.shareLink.findUnique({
+          where: { id: shareLinkId },
+          select: {
+            expiresAt: true,
+            revokedAt: true,
+            downloads: true,
+            company: { select: { deletedAt: true } },
+          },
+        }),
+        databaseNow(prisma),
+      ]);
       if (!link || link.company.deletedAt) return null;
-      return { expiresAt: link.expiresAt, revokedAt: link.revokedAt, downloads: link.downloads };
+      return {
+        expiresAt: link.expiresAt,
+        revokedAt: link.revokedAt,
+        downloads: link.downloads,
+        checkedAt,
+      };
     },
 
     async gallery(shareLinkId, visitorId) {

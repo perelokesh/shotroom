@@ -23,6 +23,23 @@ export const createShareRequestSchema = z.object({
 });
 export type CreateShareRequest = z.infer<typeof createShareRequestSchema>;
 
+/** The link lengths a studio can choose, in days. Null in a request: no end date. */
+export const SHARE_EXPIRY_CHOICES = [7, 30, 90] as const;
+
+/**
+ * Changes to a link that is still on. `expiresInDays` counts from now; null: no end date. A field
+ * left out stays as it is. Turning a link off is its own request and cannot be undone.
+ */
+export const updateShareRequestSchema = z
+  .object({
+    expiresInDays: z.number().int().min(1).max(365).nullable().optional(),
+    downloads: z.array(downloadQualitySchema).max(3).optional(),
+  })
+  .refine((change) => change.expiresInDays !== undefined || change.downloads !== undefined, {
+    message: 'change the end date or the downloads',
+  });
+export type UpdateShareRequest = z.infer<typeof updateShareRequestSchema>;
+
 /** One share link, as the studio sees it. `token` is the last part of the client's address. */
 export const shareSummarySchema = z.object({
   id: z.string(),
@@ -47,6 +64,9 @@ export type ShareListResponse = z.infer<typeof shareListResponseSchema>;
 
 export const createShareResponseSchema = z.object({ share: shareSummarySchema });
 export type CreateShareResponse = z.infer<typeof createShareResponseSchema>;
+
+export const updateShareResponseSchema = z.object({ share: shareSummarySchema });
+export type UpdateShareResponse = z.infer<typeof updateShareResponseSchema>;
 
 /** One photo in a client gallery. Nothing about the studio's library beyond what the link shows. */
 export const galleryPhotoSchema = z.object({

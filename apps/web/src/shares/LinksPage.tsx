@@ -1,9 +1,24 @@
-import type { ShareSummary, ShareVisitor } from '@shotroom/shared';
-import { useCallback, useEffect, useState } from 'react';
+import {
+  DOWNLOAD_QUALITIES,
+  type DownloadQuality,
+  type ShareSummary,
+  type ShareVisitor,
+} from '@shotroom/shared';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { SessionEndedError } from '../photos/api';
-import { QUALITY_LABELS, fetchActivity, formatDay, listShares, revokeShare, shareUrl } from './api';
+import {
+  EXPIRY_CHOICES,
+  QUALITY_LABELS,
+  expiryDays,
+  fetchActivity,
+  formatDay,
+  listShares,
+  revokeShare,
+  shareUrl,
+  updateShare,
+} from './api';
 
-/** Every link the studio has made, newest first, with copy and turn off. */
+/** Every link the studio has made, newest first, with copy, change and turn off. */
 export function LinksPage({ onSessionEnded }: { onSessionEnded: () => void }) {
   const [shares, setShares] = useState<ShareSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -61,8 +76,10 @@ function LinkRow({ share, onChanged }: { share: ShareSummary; onChanged: () => v
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [showActivity, setShowActivity] = useState(false);
+  const [editing, setEditing] = useState(false);
   const url = shareUrl(share.token);
   const active = share.state === 'ACTIVE';
+  // An ended link can be given a new end date; a turned-off one stays off.
   const downloads =
     share.downloads.length === 0
       ? 'View only'
@@ -112,12 +129,31 @@ function LinkRow({ share, onChanged }: { share: ShareSummary; onChanged: () => v
           </button>
         )}
         {showActivity && <Activity shareId={share.id} />}
+        {editing && (
+          <LinkSettings
+            share={share}
+            onDone={(changed) => {
+              setEditing(false);
+              if (changed) {
+                setMessage('Saved');
+                onChanged();
+              }
+            }}
+          />
+        )}
         {message && (
           <p className="link-message" role="status">
             {message}
           </p>
         )}
       </div>
+      {share.state === 'EXPIRED' && !editing && (
+        <div className="link-actions">
+          <button className="quiet" onClick={() => setEditing(true)}>
+            Open again
+          </button>
+        </div>
+      )}
       {active && (
         <div className="link-actions">
           {confirming ? (
@@ -136,6 +172,9 @@ function LinkRow({ share, onChanged }: { share: ShareSummary; onChanged: () => v
               <a className="text-link" href={url} target="_blank" rel="noreferrer">
                 Open
               </a>
+              <button className="quiet" disabled={editing} onClick={() => setEditing(true)}>
+                Change
+              </button>
               <button className="quiet" onClick={() => setConfirming(true)}>
                 Turn off
               </button>
@@ -144,6 +183,96 @@ function LinkRow({ share, onChanged }: { share: ShareSummary; onChanged: () => v
         </div>
       )}
     </li>
+  );
+}
+
+/** How long one link works and what its clients may download, changed in place. */
+function LinkSettings({
+  share,
+  onDone,
+}: {
+  share: ShareSummary;
+  onDone: (changed: boolean) => void;
+}) {
+  // An ended link has no sensible "keep the date": the studio picks a new one, starting today.
+  const [expiry, setExpiry] = useState(share.state === 'EXPIRED' ? '30' : 'keep');
+  const [downloads, setDownloads] = useState<Set<DownloadQuality>>(new Set(share.downloads));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  function toggle(quality: DownloadQuality) {
+    setDownloads((current) => {
+      const next = new Set(current);
+      if (!next.delete(quality)) next.add(quality);
+      return next;
+    });
+  }
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await updateShare(share.id, {
+        ...(expiry === 'keep' ? {} : { expiresInDays: expiryDays(expiry) }),
+        downloads: DOWNLOAD_QUALITIES.filter((quality) => downloads.has(quality)),
+      });
+      onDone(true);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'The link could not be changed.');
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form
+      className="link-settings"
+      aria-label={`Change ${share.name}`}
+      onSubmit={(e) => void save(e)}
+    >
+      <label className="field">
+        Link works for
+        <select value={expiry} onChange={(event) => setExpiry(event.target.value)}>
+          {share.state !== 'EXPIRED' && (
+            <option value="keep">
+              {share.expiresAt ? `Keep: until ${formatDay(share.expiresAt)}` : 'Keep: no end date'}
+            </option>
+          )}
+          {EXPIRY_CHOICES.map((choice) => (
+            <option key={choice.value} value={choice.value}>
+              {choice.value === 'never' ? choice.label : `${choice.label} from today`}
+            </option>
+          ))}
+        </select>
+      </label>
+      <fieldset className="field">
+        <legend>Client can download</legend>
+        {DOWNLOAD_QUALITIES.map((quality) => (
+          <label key={quality} className="check">
+            <input
+              type="checkbox"
+              checked={downloads.has(quality)}
+              onChange={() => toggle(quality)}
+            />
+            {QUALITY_LABELS[quality]}
+          </label>
+        ))}
+        {downloads.size === 0 && <span className="hint">Your client can only look.</span>}
+      </fieldset>
+      {error && (
+        <p role="alert" className="bad">
+          {error}
+        </p>
+      )}
+      <div className="actions">
+        <button type="submit" disabled={busy}>
+          {busy ? 'Saving…' : 'Save'}
+        </button>
+        <button type="button" className="quiet" disabled={busy} onClick={() => onDone(false)}>
+          Cancel
+        </button>
+      </div>
+    </form>
   );
 }
 

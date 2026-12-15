@@ -5,14 +5,14 @@ import {
   type ShareSummary,
 } from '@shotroom/shared';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { QUALITY_LABELS, createShare, formatDay, shareUrl } from './api';
-
-const EXPIRY_CHOICES: { value: string; label: string }[] = [
-  { value: '7', label: '7 days' },
-  { value: '30', label: '30 days' },
-  { value: '90', label: '90 days' },
-  { value: 'never', label: 'No end date' },
-];
+import {
+  EXPIRY_CHOICES,
+  QUALITY_LABELS,
+  createShare,
+  expiryDays,
+  formatDay,
+  shareUrl,
+} from './api';
 
 /** Makes a link for the chosen photos, then shows the address to copy. */
 export function ShareDialog({
@@ -54,7 +54,7 @@ export function ShareDialog({
         await createShare({
           name: name.trim(),
           imageIds: [...imageIds],
-          expiresInDays: expiry === 'never' ? null : Number(expiry),
+          expiresInDays: expiryDays(expiry),
           downloads: DOWNLOAD_QUALITIES.filter((quality) => downloads.has(quality)),
         }),
       );

@@ -13,11 +13,14 @@ import { buildApp } from './app';
 import { createAuth, toAuthPort } from './auth';
 import { createSmtpMailer } from './mail';
 import { createPrismaImageRepo } from './images';
+import { assertDownloadsCanStart, defaultDownloadPolicy } from './download-policy';
 import { createJobQueue } from './jobs';
 import { createShareTokens } from './share-tokens';
 import { createPrismaShareRepo } from './shares';
 
 const env = loadEnv();
+// Before anything connects: production without payments would give every download away.
+assertDownloadsCanStart(env);
 const prisma = createPrismaClient(env.DATABASE_URL);
 const storageSettings = {
   region: env.S3_REGION,
@@ -79,6 +82,7 @@ const app = buildApp({
     tokens: createShareTokens(env.SHARE_TOKEN_SECRET),
     storage: uploadStorage,
     jobs,
+    downloadPolicy: defaultDownloadPolicy(env),
   },
 });
 

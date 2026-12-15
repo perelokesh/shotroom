@@ -6,6 +6,12 @@ const booleanString = z
   .default('true')
   .transform((value) => value === 'true');
 
+/** "true" or "false", false when unset. */
+const offUnlessTrue = z
+  .enum(['true', 'false'])
+  .default('false')
+  .transform((value) => value === 'true');
+
 /** An IP address, or a range of them such as 10.0.0.0/8. */
 function isAddressOrRange(value: string): boolean {
   const [address = '', bits, ...rest] = value.split('/');
@@ -89,6 +95,13 @@ const variables = z.object({
   SHARE_TOKEN_SECRET: z
     .string()
     .min(32, 'must be at least 32 characters (openssl rand -base64 32)'),
+
+  /**
+   * Whether clients pay for downloads. Payments are not built yet, so downloads from share links are
+   * free and only allowed outside production, and the API refuses to start in production with this
+   * off. See apps/api/src/download-policy.ts. Default: false.
+   */
+  PAYMENTS_ENABLED: offUnlessTrue,
 });
 
 export const envSchema = variables

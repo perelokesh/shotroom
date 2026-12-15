@@ -20,6 +20,7 @@ describe('parseEnv', () => {
     expect(env.API_PORT).toBe(3000);
     expect(env.NODE_ENV).toBe('development');
     expect(env.S3_FORCE_PATH_STYLE).toBe(true);
+    expect(env.PAYMENTS_ENABLED).toBe(false);
   });
 
   it('reads the port as a number', () => {
@@ -49,6 +50,14 @@ describe('parseEnv', () => {
     const same = { ...valid, SHARE_TOKEN_SECRET: valid.BETTER_AUTH_SECRET };
     expect(() => parseEnv(same)).toThrow(/must be different from BETTER_AUTH_SECRET/);
     expect(() => parseEnv(same)).not.toThrow(new RegExp(valid.BETTER_AUTH_SECRET));
+  });
+});
+
+describe('PAYMENTS_ENABLED', () => {
+  it('reads true and false, and refuses anything else', () => {
+    expect(parseEnv({ ...valid, PAYMENTS_ENABLED: 'true' }).PAYMENTS_ENABLED).toBe(true);
+    expect(parseEnv({ ...valid, PAYMENTS_ENABLED: 'false' }).PAYMENTS_ENABLED).toBe(false);
+    expect(() => parseEnv({ ...valid, PAYMENTS_ENABLED: 'yes' })).toThrow(/PAYMENTS_ENABLED/);
   });
 });
 
