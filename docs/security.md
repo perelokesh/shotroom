@@ -24,7 +24,7 @@ Test each of these, do not just assume it:
 - **Tokens at rest:** links are stored so they can be copied again. Keep the database private, or derive tokens from an HMAC (open risk 6 in the design notes).
 - **Storage:** buckets are private. Browsers get short-lived signed URLs only. Direct-to-storage upload allows only your own app origins (CORS).
 - **Company isolation:** every query filters by `companyId`. Write tests that prove studio A can never read studio B's photos, albums, links or downloads.
-- **Deleted photos:** one missed `deletedAt` filter shows a deleted photo to a client. Keep the filter in one place and test it.
+- **Deleted photos:** one missed `deletedAt` filter shows a deleted photo to a client. Keep the filter in one place and test it. Direct reads are filtered by the database client (ADR 0012); photos reached through another model still need their own filter.
 - **Uploads:** check the file type by its content, not its name. Enforce the size limit on the server. Treat file metadata (EXIF) as untrusted text.
 - **Login:** Better Auth with secure cookies (`HttpOnly`, `Secure`, `SameSite`), and a rate limit on login attempts.
 - **Browser protections:** `Content-Security-Policy`, `Strict-Transport-Security`, `X-Content-Type-Options`.

@@ -1,11 +1,12 @@
 // Proves that deleting photos works through the real API and database, and only for their own studio.
 //   pnpm verify:delete
 // The API must be running (pnpm dev starts it). The worker does not need to run. Each run leaves two
-// throwaway test users and studios, and three small photos (two of them deleted), in your local database.
+// throwaway test users and studios, and three small photos (one of them deleted), in your local database.
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadEnv } from '@shotroom/config';
+import { createPrismaClient } from '@shotroom/db';
 import type { ImageSummary } from '@shotroom/shared';
 import { createTestPhotoMaker } from './make-test-photos';
 import { signUpWithStudio, type Client } from './signed-in-client';
@@ -31,6 +32,7 @@ function remove(client: Client, imageIds: unknown) {
 
 const folder = await mkdtemp(join(tmpdir(), 'shotroom-verify-delete-'));
 const maker = createTestPhotoMaker();
+const prisma = createPrismaClient(env.DATABASE_URL);
 
 try {
   const me = await signUpWithStudio(api, env.WEB_ORIGIN, 'verify-delete');
@@ -62,6 +64,41 @@ try {
   const parts = await me.call(`/uploads/${first}/parts`);
   check(parts.status === 404, 'a deleted photo cannot be reached through the upload routes (404)');
 
+  const where = { id: { in: [first, third] } };
+  const visible = await prisma.image.findMany({ where, select: { id: true } });
+  check(
+    visible.length === 1 && visible[0]?.id === third && (await prisma.image.count({ where })) === 1,
+    'the database client skips the deleted photo when it reads',
+  );
+  check(
+    (await prisma.$withDeleted().image.count({ where })) === 2,
+    'the database client finds it when asked for deleted photos by name',
+  );
+
+  const deletedList = async () => {
+    const body = (await (await me.call('/images?view=deleted')).json()) as {
+      items: ImageSummary[];
+    };
+    return body.items.map((item) => item.id);
+  };
+  const recentlyDeleted = await deletedList();
+  check(
+    recentlyDeleted.length === 2 &&
+      recentlyDeleted.includes(first) &&
+      recentlyDeleted.includes(second),
+    'Recently deleted lists exactly the two deleted photos',
+  );
+  const restored = await me.call('/images/restore', {
+    method: 'POST',
+    body: JSON.stringify({ imageIds: [second] }),
+  });
+  check(
+    restored.status === 200 &&
+      (await listed(me)).includes(second) &&
+      !(await deletedList()).includes(second),
+    'a restored photo is back in the list and gone from Recently deleted',
+  );
+
   check((await remove(me, [])).status === 400, 'an empty list is refused (400)');
   check(
     (await remove(me, ['not-an-id'])).status === 400,
@@ -78,6 +115,7 @@ try {
   console.error(error);
   failed = true;
 } finally {
+  await prisma.$disconnect();
   await maker.close();
   await rm(folder, { recursive: true, force: true });
 }

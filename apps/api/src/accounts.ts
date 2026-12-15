@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import type { PrismaClient } from '@shotroom/db';
+import type { Db } from '@shotroom/db';
 import {
   createStudioRequestSchema,
   type CreateStudioResponse,
@@ -45,7 +45,7 @@ export function slugify(name: string): string {
   return slug || 'studio';
 }
 
-export function createPrismaStudioRepo(prisma: PrismaClient): StudioRepo {
+export function createPrismaStudioRepo(prisma: Db): StudioRepo {
   return {
     async findForUser(userId) {
       const membership = await prisma.membership.findFirst({

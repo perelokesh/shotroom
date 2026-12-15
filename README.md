@@ -29,6 +29,7 @@ corepack enable
 pnpm install
 cp .env.example .env
 printf 'BETTER_AUTH_SECRET=%s\n' "$(openssl rand -base64 32)" >> .env   # signs logins; keep it private
+printf 'SHARE_TOKEN_SECRET=%s\n' "$(openssl rand -base64 32)" >> .env   # signs client links; must differ from the one above
 pnpm services:up        # PostgreSQL, S3-compatible storage and Mailpit in Docker
 pnpm storage:setup      # lets the web app send files straight to storage (once)
 pnpm db:migrate         # applies the migrations

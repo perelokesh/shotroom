@@ -76,7 +76,7 @@ const app = buildApp({
   },
   shares: {
     repo: createPrismaShareRepo(prisma),
-    tokens: createShareTokens(env.BETTER_AUTH_SECRET),
+    tokens: createShareTokens(env.SHARE_TOKEN_SECRET),
     storage: uploadStorage,
     jobs,
   },

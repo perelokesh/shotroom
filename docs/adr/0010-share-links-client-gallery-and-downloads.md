@@ -1,6 +1,6 @@
 # 10. Share links, the client gallery and downloads
 
-Date: 2026-12-06. Status: accepted.
+Date: 2026-12-06. Status: accepted. The link secret changed in ADR 0012.
 
 ## Context
 

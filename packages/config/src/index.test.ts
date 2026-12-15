@@ -11,6 +11,7 @@ const valid = {
   S3_SECRET_ACCESS_KEY: 'secret',
   S3_BUCKET: 'bucket-dev',
   BETTER_AUTH_SECRET: 'a-test-secret-that-is-at-least-32-chars',
+  SHARE_TOKEN_SECRET: 'another-test-secret-of-at-least-32-chars',
 };
 
 describe('parseEnv', () => {
@@ -36,5 +37,53 @@ describe('parseEnv', () => {
 
   it('rejects a login secret that is too short', () => {
     expect(() => parseEnv({ ...valid, BETTER_AUTH_SECRET: 'short' })).toThrow(/BETTER_AUTH_SECRET/);
+  });
+
+  it('requires a share link secret of at least 32 characters', () => {
+    const { SHARE_TOKEN_SECRET: _removed, ...rest } = valid;
+    expect(() => parseEnv(rest)).toThrow(/SHARE_TOKEN_SECRET/);
+    expect(() => parseEnv({ ...valid, SHARE_TOKEN_SECRET: 'short' })).toThrow(/SHARE_TOKEN_SECRET/);
+  });
+
+  it('refuses one secret used for both logins and share links, without printing it', () => {
+    const same = { ...valid, SHARE_TOKEN_SECRET: valid.BETTER_AUTH_SECRET };
+    expect(() => parseEnv(same)).toThrow(/must be different from BETTER_AUTH_SECRET/);
+    expect(() => parseEnv(same)).not.toThrow(new RegExp(valid.BETTER_AUTH_SECRET));
+  });
+});
+
+describe('TRUST_PROXY', () => {
+  const read = (TRUST_PROXY?: string, NODE_ENV?: string) =>
+    parseEnv({ ...valid, TRUST_PROXY, NODE_ENV }).TRUST_PROXY;
+
+  it('is on in production and off elsewhere unless set', () => {
+    expect(read()).toBe(false);
+    expect(read(undefined, 'test')).toBe(false);
+    expect(read(undefined, 'production')).toBe(true);
+    expect(read('', 'production')).toBe(true);
+  });
+
+  it('can be set either way in any environment', () => {
+    expect(read('true')).toBe(true);
+    expect(read('false', 'production')).toBe(false);
+  });
+
+  it('reads a list of addresses and ranges', () => {
+    expect(read('10.0.0.1')).toEqual(['10.0.0.1']);
+    expect(read('10.0.0.0/8, 2001:db8::/32')).toEqual(['10.0.0.0/8', '2001:db8::/32']);
+  });
+
+  it('refuses anything else', () => {
+    for (const bad of [
+      'yes',
+      '1',
+      'proxy.local',
+      '10.0.0.0/33',
+      '10.0.0.0/0',
+      '10.0.0.1,',
+      '10.0.0.0/8/8',
+    ]) {
+      expect(() => read(bad), bad).toThrow(/TRUST_PROXY/);
+    }
   });
 });

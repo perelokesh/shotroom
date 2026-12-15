@@ -7,8 +7,8 @@ import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
  * Nothing secret is stored: the studio can be shown the same address again at any time, and a copy
  * of the database is not enough to open a gallery. Guessing a valid token means guessing 128 bits.
  *
- * The key is derived from the login secret, so there is no second secret to manage. Changing
- * BETTER_AUTH_SECRET therefore turns off every link (and signs everyone out).
+ * The key is derived from SHARE_TOKEN_SECRET, which is used for nothing else. Changing it turns off
+ * every link. Changing the login secret (BETTER_AUTH_SECRET) does not.
  */
 export interface ShareTokens {
   tokenFor(shareLinkId: string): string;
