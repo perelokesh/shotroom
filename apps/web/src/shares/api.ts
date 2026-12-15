@@ -1,4 +1,5 @@
 import {
+  SHARE_EXPIRY_CHOICES,
   createShareResponseSchema,
   downloadResponseSchema,
   VISITOR_HEADER,
@@ -8,6 +9,7 @@ import {
   likeResponseSchema,
   shareActivityResponseSchema,
   shareListResponseSchema,
+  updateShareResponseSchema,
   type CreateShareRequest,
   type DownloadQuality,
   type DownloadResponse,
@@ -16,6 +18,7 @@ import {
   type IdentifyRequest,
   type ShareSummary,
   type ShareVisitor,
+  type UpdateShareRequest,
 } from '@shotroom/shared';
 import { visitorId } from '../gallery/visitor';
 import { SessionEndedError } from '../photos/api';
@@ -60,6 +63,23 @@ export async function createShare(input: CreateShareRequest): Promise<ShareSumma
 export async function listShares(signal?: AbortSignal): Promise<ShareSummary[]> {
   const response = await call('/shares', { signal });
   return shareListResponseSchema.parse(await response.json()).items;
+}
+
+/** Changes when a link ends, or what its clients may download. */
+export async function updateShare(id: string, change: UpdateShareRequest): Promise<ShareSummary> {
+  const response = await call(`/shares/${id}`, { method: 'PATCH', body: JSON.stringify(change) });
+  return updateShareResponseSchema.parse(await response.json()).share;
+}
+
+/** The choices for how long a link works, as the select boxes show them. */
+export const EXPIRY_CHOICES: { value: string; label: string }[] = [
+  ...SHARE_EXPIRY_CHOICES.map((days) => ({ value: String(days), label: `${days} days` })),
+  { value: 'never', label: 'No end date' },
+];
+
+/** The select box's value as a request field: days, or null for no end date. */
+export function expiryDays(value: string): number | null {
+  return value === 'never' ? null : Number(value);
 }
 
 export async function revokeShare(id: string): Promise<void> {

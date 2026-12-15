@@ -3,6 +3,7 @@ import {
   createShareRequestSchema,
   identifyRequestSchema,
   likeRequestSchema,
+  updateShareRequestSchema,
   downloadQualitySchema,
   type ClientListResponse,
   type CreateShareResponse,
@@ -14,10 +15,12 @@ import {
   type LikeResponse,
   type ShareListResponse,
   type ShareSummary,
+  type UpdateShareResponse,
 } from '@shotroom/shared';
 import type { UploadStorage } from '@shotroom/storage';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { MemberGuard } from './accounts';
+import type { DownloadPolicy } from './download-policy';
 import { fail } from './http';
 import type { JobQueue } from './jobs';
 import type { ShareTokens } from './share-tokens';
@@ -28,7 +31,9 @@ export interface ShareDeps {
   tokens: ShareTokens;
   storage: UploadStorage;
   jobs: JobQueue;
-  /** The current time. Replaceable in tests. */
+  /** Decides, before any address is signed, whether a client may have a file. */
+  downloadPolicy: DownloadPolicy;
+  /** The current time, for the studio's list. Replaceable in tests. Client routes use the database's. */
   now?: () => Date;
 }
 
@@ -36,7 +41,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const NOT_FOUND = 'This gallery does not exist. Check the link, or ask the studio for a new one.';
-const GONE = 'This gallery is no longer available. Ask the studio for a new link.';
+const GONE = 'This link is no longer available.';
 
 function shareState(row: { expiresAt: Date | null; revokedAt: Date | null }, now: Date) {
   if (row.revokedAt) return 'REVOKED' as const;
@@ -188,6 +193,31 @@ export function registerStudioShareRoutes(
     return reply.code(204).send();
   });
 
+  // Change when a link ends or what clients may download. A turned-off link cannot be changed.
+  app.patch<{ Params: { id: string } }>(
+    '/shares/:id',
+    async (request, reply): Promise<UpdateShareResponse | FastifyReply> => {
+      const member = await ownerGuard(request, reply);
+      if (!member) return reply;
+      const parsed = updateShareRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return fail(reply, 400, 'Choose an end date (7 to 365 days, or none) or the downloads.');
+      }
+      const { id } = request.params;
+      const { expiresInDays, downloads } = parsed.data;
+      const row = UUID.test(id)
+        ? await deps.repo.update({
+            companyId: member.companyId,
+            shareLinkId: id,
+            expiresInDays,
+            downloads: downloads && [...new Set(downloads)],
+          })
+        : null;
+      if (!row) return fail(reply, 404, 'Link not found, or turned off.');
+      return { share: summary(row) };
+    },
+  );
+
   app.get<{ Params: { imageId: string } }>(
     '/images/:imageId/download',
     async (request, reply): Promise<DownloadResponse | FastifyReply> => {
@@ -216,7 +246,6 @@ export function registerStudioShareRoutes(
 export const PUBLIC_REQUESTS_PER_MINUTE = 120;
 
 export function registerPublicShareRoutes(app: FastifyInstance, deps: ShareDeps) {
-  const now = deps.now ?? (() => new Date());
   const limited = {
     config: { rateLimit: { max: PUBLIC_REQUESTS_PER_MINUTE, timeWindow: '1 minute' } },
   };
@@ -230,7 +259,10 @@ export function registerPublicShareRoutes(app: FastifyInstance, deps: ShareDeps)
     }
   });
 
-  /** The link behind a token, when clients may use it; otherwise answers 404 or 410. */
+  /**
+   * The link behind a token, when clients may use it; otherwise answers 404 (no such link) or 410
+   * (expired or turned off, judged by the database's clock). Every client route goes through here.
+   */
   async function openLink(token: string, reply: FastifyReply) {
     const id = deps.tokens.idFromToken(token);
     const link = id ? await deps.repo.findLink(id) : null;
@@ -238,7 +270,7 @@ export function registerPublicShareRoutes(app: FastifyInstance, deps: ShareDeps)
       void fail(reply, 404, NOT_FOUND);
       return null;
     }
-    if (shareState(link, now()) !== 'ACTIVE') {
+    if (shareState(link, link.checkedAt) !== 'ACTIVE') {
       void fail(reply, 410, GONE);
       return null;
     }
@@ -300,6 +332,11 @@ export function registerPublicShareRoutes(app: FastifyInstance, deps: ShareDeps)
       const { imageId } = request.params;
       const source = UUID.test(imageId) ? await deps.repo.findSharedImage(open.id, imageId) : null;
       if (!source) return fail(reply, 404, 'Photo not found.');
+      const decision = await deps.downloadPolicy.canDownload(open.link, source, {
+        visitorId: visitorOf(request),
+        quality,
+      });
+      if (!decision.allowed) return fail(reply, 403, decision.reason);
       const answer = await download(source, quality, deps, request, reply);
       // A download counts once the client gets the file's address, not while the copy is made.
       if (!reply.sent && 'status' in answer && answer.status === 'READY') {

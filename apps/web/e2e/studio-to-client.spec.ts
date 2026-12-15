@@ -1,7 +1,8 @@
+import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Browser, type Page } from '@playwright/test';
 
 const SAMPLE = fileURLToPath(new URL('./fixtures/e2e-sample.jpg', import.meta.url));
 
@@ -68,4 +69,130 @@ test('a studio shares a photo and sees which client liked it', async ({ page, br
   await page.getByRole('button', { name: 'Who liked and downloaded' }).first().click();
   await expect(page.getByText('Liked e2e-sample.jpg')).toBeVisible();
   await expect(page.getByText('1 download', { exact: false }).first()).toBeVisible();
+});
+
+const API_DIR = fileURLToPath(new URL('../../api/', import.meta.url));
+
+/** Signs up a new studio and uploads the sample photo, ready to share. */
+async function studioWithPhoto(page: Page) {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Create an account' }).click();
+  await page.getByLabel('Your name').fill('E2E Photographer');
+  await page.getByLabel('Email').fill(`e2e-${randomUUID()}@example.test`);
+  // A throwaway account on the local test server, made for this run only.
+  await page.getByLabel('Password').fill(`e2e-${randomUUID()}`);
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await page.getByLabel('Studio name').fill('E2E Studio');
+  await page.getByRole('button', { name: 'Create studio' }).click();
+  await page.locator('input[type=file]').first().setInputFiles(SAMPLE);
+  await expect(page.locator('.lib-tile img')).toHaveCount(1, { timeout: 60_000 });
+}
+
+/** Shares the sample photo through the dialog and returns the gallery's address. */
+async function makeLink(page: Page, name: string): Promise<string> {
+  await page.getByRole('link', { name: 'Photos' }).click();
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  await page.getByRole('button', { name: 'Select e2e-sample.jpg' }).click();
+  await page.getByRole('button', { name: 'Share' }).click();
+  await page.getByLabel('Gallery name').fill(name);
+  await page.getByRole('button', { name: 'Make link' }).click();
+  const url = await page.getByLabel('Gallery address').inputValue();
+  await page.getByRole('dialog').getByRole('button', { name: 'Done' }).click();
+  await expect(page.getByText('Link made')).toBeVisible();
+  return url;
+}
+
+/** The studio's own id for a link, read through its session. */
+async function linkId(page: Page, name: string): Promise<string> {
+  const response = await page.request.get('/api/shares');
+  const { items } = (await response.json()) as { items: { id: string; name: string }[] };
+  const link = items.find((item) => item.name === name);
+  if (!link) throw new Error(`no link called ${name}`);
+  return link.id;
+}
+
+/** What a client sees once a link has closed. */
+async function expectClosed(browser: Browser, url: string) {
+  const client = await (await browser.newContext()).newPage();
+  await client.goto(url);
+  await expect(client.getByRole('heading', { name: 'This gallery has closed' })).toBeVisible();
+  await expect(client.getByText('This link is no longer available.')).toBeVisible();
+  await client.context().close();
+}
+
+test('a link that has ended, or was turned off, shows the client it is no longer available', async ({
+  page,
+  browser,
+}) => {
+  await studioWithPhoto(page);
+
+  // Ended: no studio can pick a date in the past, so the test moves the end date by the database clock.
+  const endedUrl = await makeLink(page, 'E2E ended');
+  execFileSync(
+    'pnpm',
+    [
+      'exec',
+      'tsx',
+      '--env-file=../../.env',
+      'scripts/end-share-link.ts',
+      await linkId(page, 'E2E ended'),
+    ],
+    { cwd: API_DIR, stdio: 'inherit' },
+  );
+  await expectClosed(browser, endedUrl);
+  await page.getByRole('link', { name: 'Links' }).click();
+  await expect(page.locator('.link-row', { hasText: 'E2E ended' })).toContainText('Ended');
+
+  // Turned off from the Links page.
+  const offUrl = await makeLink(page, 'E2E turned off');
+  await page.getByRole('link', { name: 'Links' }).click();
+  const row = page.locator('.link-row', { hasText: 'E2E turned off' });
+  await row.getByRole('button', { name: 'Turn off' }).click();
+  await row.getByRole('button', { name: 'Turn off' }).click();
+  await expect(row).toContainText('Turned off');
+  await expectClosed(browser, offUrl);
+});
+
+test('a link changed to web copies only hands out the web copy and nothing else', async ({
+  page,
+  browser,
+}) => {
+  await studioWithPhoto(page);
+  const url = await makeLink(page, 'E2E web only');
+
+  // The studio narrows the downloads after making the link.
+  await page.getByRole('link', { name: 'Links' }).click();
+  const row = page.locator('.link-row', { hasText: 'E2E web only' });
+  await row.getByRole('button', { name: 'Change' }).click();
+  await row.getByLabel('Original file').uncheck();
+  await row.getByLabel('Full-size JPEG').uncheck();
+  await row.getByRole('button', { name: 'Save' }).click();
+  await expect(row).toContainText('Web size');
+  await expect(row).not.toContainText('Original file');
+
+  const client = await (await browser.newContext()).newPage();
+  await client.goto(url);
+  await expect(client.getByRole('heading', { name: 'E2E web only' })).toBeVisible();
+  await client.locator('.gallery-tile').first().hover();
+  // One size left, so the button downloads it straight away, without a menu.
+  const saving = client.waitForEvent('download', { timeout: 60_000 });
+  await client.getByRole('button', { name: 'Download, web size' }).first().click();
+  const skip = client.getByRole('button', { name: 'Skip' });
+  if (await skip.isVisible().catch(() => false)) await skip.click();
+  expect((await saving).suggestedFilename()).toBe('e2e-sample-web.jpg');
+
+  // The other sizes are refused by the API, not just hidden.
+  const token = url.split('/s/')[1]!;
+  const visitor = { 'x-shotroom-visitor': randomUUID() };
+  const gallery = (await (
+    await client.request.get(`/api/public/shares/${token}`, { headers: visitor })
+  ).json()) as { photos: { id: string }[] };
+  for (const quality of ['ORIGINAL', 'JPEG_COPY']) {
+    const refused = await client.request.get(
+      `/api/public/shares/${token}/photos/${gallery.photos[0]!.id}/download?quality=${quality}`,
+      { headers: visitor },
+    );
+    expect(refused.status()).toBe(403);
+  }
+  await client.context().close();
 });

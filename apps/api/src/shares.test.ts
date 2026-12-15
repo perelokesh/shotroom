@@ -3,6 +3,7 @@ import type { DownloadQuality } from '@shotroom/shared';
 import type { UploadStorage } from '@shotroom/storage';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
+import { defaultDownloadPolicy, type DownloadPolicy } from './download-policy';
 import type { JobQueue } from './jobs';
 import { PUBLIC_REQUESTS_PER_MINUTE, copyFilename } from './share-routes';
 import { createShareTokens } from './share-tokens';
@@ -26,8 +27,11 @@ interface Photo {
   copies: DownloadSource['copies'];
 }
 
-/** The rules of the real repo, kept in memory: only the link's own, visible photos. */
-function memoryShares(photos: Photo[]) {
+/**
+ * The rules of the real repo, kept in memory: only the link's own, visible photos. `database` is the
+ * database's clock, apart from the API's own, so tests can tell which one decides.
+ */
+function memoryShares(photos: Photo[], database: { now: Date }) {
   const links = new Map<string, ShareRow & { companyId: string; imageIds: string[] }>();
   const likes = new Set<string>();
   const people = new Map<string, { name: string; email: string | null }>();
@@ -76,7 +80,22 @@ function memoryShares(photos: Photo[]) {
       link.revokedAt = START;
       return true;
     },
-    findLink: async (id) => links.get(id) ?? null,
+    update: async ({ companyId, shareLinkId, expiresInDays, downloads }) => {
+      const link = links.get(shareLinkId);
+      if (!link || link.companyId !== companyId || link.revokedAt) return null;
+      if (downloads !== undefined) link.downloads = downloads;
+      if (expiresInDays !== undefined) {
+        link.expiresAt =
+          expiresInDays === null
+            ? null
+            : new Date(database.now.getTime() + expiresInDays * 24 * 60 * 60 * 1000);
+      }
+      return link;
+    },
+    findLink: async (id) => {
+      const link = links.get(id);
+      return link ? { ...link, checkedAt: database.now } : null;
+    },
     setLike: async ({ shareLinkId, imageId, visitorId, liked }) => {
       const link = links.get(shareLinkId);
       if (!link || !link.imageIds.includes(imageId) || !usable(byId(imageId), link.companyId)) {
@@ -185,14 +204,22 @@ afterEach(async () => {
 
 function setup(
   photos: Photo[],
-  options: { jobs?: Partial<JobQueue>; trustProxy?: boolean | string[] } = {},
+  options: {
+    jobs?: Partial<JobQueue>;
+    trustProxy?: boolean | string[];
+    downloadPolicy?: DownloadPolicy;
+  } = {},
 ) {
-  const { repo, links } = memoryShares(photos);
-  const copies: string[] = [];
   const clock = { now: START };
+  const database = { now: START };
+  const { repo, links } = memoryShares(photos, database);
+  const copies: string[] = [];
+  const signed: string[] = [];
   const storage = {
-    signDownload: async (key: string, options?: { saveAs?: string }) =>
-      `http://storage.test/${key}${options?.saveAs ? `?as=${options.saveAs}` : ''}`,
+    signDownload: async (key: string, options?: { saveAs?: string }) => {
+      signed.push(key);
+      return `http://storage.test/${key}${options?.saveAs ? `?as=${options.saveAs}` : ''}`;
+    },
   } as UploadStorage;
   const jobs: JobQueue = {
     processImage: async () => {},
@@ -206,13 +233,22 @@ function setup(
     checkDatabase: ok,
     checkStorage: ok,
     accounts: fakeAccounts().accounts,
-    shares: { repo, tokens, storage, jobs, now: () => clock.now },
+    shares: {
+      repo,
+      tokens,
+      storage,
+      jobs,
+      now: () => clock.now,
+      downloadPolicy:
+        options.downloadPolicy ??
+        defaultDownloadPolicy({ NODE_ENV: 'test', PAYMENTS_ENABLED: false }),
+    },
   });
-  return { links, copies, clock };
+  return { links, copies, clock, database, signed };
 }
 
 function send(
-  options: { method: 'GET' | 'POST'; url: string; payload?: object },
+  options: { method: 'GET' | 'POST' | 'PATCH'; url: string; payload?: object },
   user: string | null = 'alice',
 ) {
   return app.inject({ ...options, headers: user ? { 'x-test-user': user } : {} });
@@ -357,10 +393,10 @@ describe('GET /public/shares/:token', () => {
 
   it('answers 410 once the link has expired or was turned off', async () => {
     const a = photo();
-    const { clock } = setup([a]);
+    const { database } = setup([a]);
     const { share: soon } = await share([a.id], { expiresInDays: 1 });
     const { share: forever } = await share([a.id], { expiresInDays: null });
-    clock.now = new Date(START.getTime() + 2 * 24 * 60 * 60 * 1000);
+    database.now = new Date(START.getTime() + 2 * 24 * 60 * 60 * 1000);
     expect(
       (await send({ method: 'GET', url: `/public/shares/${soon.token}` }, null)).statusCode,
     ).toBe(410);
@@ -370,7 +406,94 @@ describe('GET /public/shares/:token', () => {
     await send({ method: 'POST', url: `/shares/${forever.id}/revoke` });
     const gone = await send({ method: 'GET', url: `/public/shares/${forever.token}` }, null);
     expect(gone.statusCode).toBe(410);
-    expect(gone.json().error).toContain('no longer available');
+    expect(gone.json().error).toBe('This link is no longer available.');
+  });
+
+  it("judges expiry by the database's clock, not the API's", async () => {
+    const a = photo();
+    const { clock, database } = setup([a]);
+    const { share: made } = await share([a.id], { expiresInDays: 1 });
+    const open = () => send({ method: 'GET', url: `/public/shares/${made.token}` }, null);
+    // The API's clock says the link has ended; the database's says it has not.
+    clock.now = new Date(START.getTime() + 2 * 24 * 60 * 60 * 1000);
+    expect((await open()).statusCode).toBe(200);
+    // And the other way round.
+    clock.now = START;
+    database.now = new Date(START.getTime() + 24 * 60 * 60 * 1000);
+    expect((await open()).statusCode).toBe(410);
+  });
+
+  it('closes every client route of an expired link, not only the gallery', async () => {
+    const a = photo();
+    const { database } = setup([a]);
+    const { share: made } = await share([a.id], { expiresInDays: 7 });
+    database.now = new Date(START.getTime() + 8 * 24 * 60 * 60 * 1000);
+    const visitor = randomUUID();
+    const answers = await Promise.all([
+      send({ method: 'GET', url: `/public/shares/${made.token}/photos/${a.id}/download` }, null),
+      app.inject({
+        method: 'POST',
+        url: `/public/shares/${made.token}/photos/${a.id}/like`,
+        headers: { 'x-shotroom-visitor': visitor },
+        payload: { liked: true },
+      }),
+      app.inject({
+        method: 'POST',
+        url: `/public/shares/${made.token}/visitor`,
+        headers: { 'x-shotroom-visitor': visitor },
+        payload: { name: 'Priya' },
+      }),
+    ]);
+    expect(answers.map((answer) => answer.statusCode)).toEqual([410, 410, 410]);
+  });
+});
+
+describe('PATCH /shares/:id', () => {
+  const change = (id: string, payload: object, as?: string) =>
+    send({ method: 'PATCH', url: `/shares/${id}`, payload }, as);
+
+  it('changes the end date (counted from the database clock) and the downloads', async () => {
+    const a = photo();
+    const { database } = setup([a]);
+    const { share: made } = await share([a.id], { expiresInDays: 30 });
+    database.now = new Date('2026-12-10T08:00:00Z');
+    const longer = await change(made.id, { expiresInDays: 90 });
+    expect(longer.statusCode).toBe(200);
+    expect(longer.json().share).toMatchObject({
+      expiresAt: '2027-03-10T08:00:00.000Z',
+      downloads: ['ORIGINAL', 'JPEG_COPY', 'WEB_COPY'],
+    });
+    const webOnly = await change(made.id, {
+      expiresInDays: null,
+      downloads: ['WEB_COPY', 'WEB_COPY'],
+    });
+    expect(webOnly.json().share).toMatchObject({ expiresAt: null, downloads: ['WEB_COPY'] });
+  });
+
+  it('can reopen an expired link by giving it a new end date', async () => {
+    const a = photo();
+    const { database } = setup([a]);
+    const { share: made } = await share([a.id], { expiresInDays: 7 });
+    database.now = new Date(START.getTime() + 8 * 24 * 60 * 60 * 1000);
+    expect(
+      (await send({ method: 'GET', url: `/public/shares/${made.token}` }, null)).statusCode,
+    ).toBe(410);
+    await change(made.id, { expiresInDays: 7 });
+    expect(
+      (await send({ method: 'GET', url: `/public/shares/${made.token}` }, null)).statusCode,
+    ).toBe(200);
+  });
+
+  it("refuses a turned-off link, another studio's link, and a request that changes nothing", async () => {
+    const a = photo();
+    setup([a, photo({ companyId: 'studio-bob' })]);
+    const { share: made } = await share([a.id]);
+    expect((await change(made.id, { expiresInDays: 7 }, 'bob')).statusCode).toBe(404);
+    expect((await change(made.id, {})).statusCode).toBe(400);
+    expect((await change(made.id, { expiresInDays: 0 })).statusCode).toBe(400);
+    expect((await change(made.id, { downloads: ['PRINT'] })).statusCode).toBe(400);
+    await send({ method: 'POST', url: `/shares/${made.id}/revoke` });
+    expect((await change(made.id, { expiresInDays: 7 })).statusCode).toBe(404);
   });
 });
 
@@ -425,6 +548,35 @@ describe('downloads', () => {
     const { share: made } = await share([a.id], { downloads: ['WEB_COPY'] });
     expect((await download(made.token, a.id, 'ORIGINAL')).statusCode).toBe(403);
     expect((await download(made.token, a.id, 'PRINT')).statusCode).toBe(400);
+  });
+
+  it('asks the download policy first, and signs nothing when it says no', async () => {
+    const a = photo();
+    const asked: string[] = [];
+    const { signed } = setup([a], {
+      downloadPolicy: {
+        canDownload: (_link, image, visitor) => {
+          asked.push(`${image.imageId} ${visitor.quality}`);
+          return { allowed: false, reason: 'Pay for this photo first.' };
+        },
+      },
+    });
+    const { share: made } = await share([a.id]);
+    const before = signed.length;
+    const response = await download(made.token, a.id, 'ORIGINAL');
+    expect(response.statusCode).toBe(403);
+    expect(response.json().error).toBe('Pay for this photo first.');
+    expect(asked).toEqual([`${a.id} ORIGINAL`]);
+    expect(signed.length).toBe(before);
+  });
+
+  it('refuses downloads in production with the default policy', async () => {
+    const a = photo();
+    setup([a], {
+      downloadPolicy: defaultDownloadPolicy({ NODE_ENV: 'production', PAYMENTS_ENABLED: false }),
+    });
+    const { share: made } = await share([a.id]);
+    expect((await download(made.token, a.id, 'WEB_COPY')).statusCode).toBe(403);
   });
 
   it('never hands out a photo that is not in the link, even of the same studio', async () => {
