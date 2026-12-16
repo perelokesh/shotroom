@@ -16,8 +16,20 @@ import {
   registerStudioShareRoutes,
   type ShareDeps,
 } from './share-routes';
+import { registerEnquiryRoutes, type EnquiryRepo } from './enquiries';
+import { registerEventRoutes, type EventRepo } from './events';
 import { fail } from './http';
+import { registerProjectRoutes, type ProjectRepo } from './projects';
+import { registerTeamRoutes, type TeamRepo } from './team';
 import { registerUploadRoutes, type UploadDeps } from './uploads';
+
+/** The studio's CRM: enquiries, projects, their events, and the team. */
+export interface CrmDeps {
+  enquiries: EnquiryRepo;
+  projects: ProjectRepo;
+  events: EventRepo;
+  team: TeamRepo;
+}
 
 export interface AppDeps {
   /** TRUST_PROXY left out means false: only the connection's own address counts. */
@@ -31,6 +43,8 @@ export interface AppDeps {
   uploads?: UploadDeps;
   /** Share links (studio routes need `accounts`) and the public client gallery. */
   shares?: ShareDeps;
+  /** Enquiries, projects, events and team. They need `accounts` too. */
+  crm?: CrmDeps;
 }
 
 const CHECK_TIMEOUT_MS = 2000;
@@ -86,7 +100,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
           },
   });
 
-  // A browser names the page a request comes from. A change (POST, DELETE) sent from another site's
+  // A browser names the page a request comes from. A change (POST, PATCH, DELETE) sent from another site's
   // page is refused, even though the cookie would ride along: a second guard next to SameSite
   // cookies. Requests with no Origin (scripts, curl) are not from a browser page and pass.
   // Better Auth checks its own routes.
@@ -102,7 +116,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   void app.register(cors, {
     origin: deps.env.WEB_ORIGIN,
-    methods: ['GET', 'HEAD', 'POST', 'DELETE'],
+    methods: ['GET', 'HEAD', 'POST', 'PATCH', 'DELETE'],
     credentials: true,
   });
 
@@ -169,6 +183,14 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const shares = deps.shares;
     // In its own scope, so the rate limit plugin (registered above) is ready before these routes.
     void app.register(async (scope) => registerPublicShareRoutes(scope, shares));
+  }
+  if (deps.crm) {
+    if (!deps.accounts) throw new Error('CRM routes need login: pass `accounts` as well.');
+    const member = createMemberGuard(deps.accounts);
+    registerEnquiryRoutes(app, deps.crm.enquiries, member);
+    registerProjectRoutes(app, deps.crm.projects, member);
+    registerEventRoutes(app, deps.crm.events, member);
+    registerTeamRoutes(app, deps.crm.team, member, ownerOnly(member));
   }
 
   return app;

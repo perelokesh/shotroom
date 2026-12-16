@@ -12,11 +12,15 @@ import { createPrismaStudioRepo } from './accounts';
 import { buildApp } from './app';
 import { createAuth, toAuthPort } from './auth';
 import { createSmtpMailer } from './mail';
+import { createPrismaEnquiryRepo } from './enquiries';
+import { createPrismaEventRepo } from './events';
 import { createPrismaImageRepo } from './images';
+import { createPrismaProjectRepo } from './projects';
 import { assertDownloadsCanStart, defaultDownloadPolicy } from './download-policy';
 import { createJobQueue } from './jobs';
 import { createShareTokens } from './share-tokens';
 import { createPrismaShareRepo } from './shares';
+import { createPrismaTeamRepo } from './team';
 
 const env = loadEnv();
 // Before anything connects: production without payments would give every download away.
@@ -83,6 +87,12 @@ const app = buildApp({
     storage: uploadStorage,
     jobs,
     downloadPolicy: defaultDownloadPolicy(env),
+  },
+  crm: {
+    enquiries: createPrismaEnquiryRepo(prisma),
+    projects: createPrismaProjectRepo(prisma),
+    events: createPrismaEventRepo(prisma),
+    team: createPrismaTeamRepo(prisma),
   },
 });
 

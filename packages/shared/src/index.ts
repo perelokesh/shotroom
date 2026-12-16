@@ -22,3 +22,4 @@ export * from './jobs';
 export * from './uploads';
 export * from './studios';
 export * from './shares';
+export * from './crm';
