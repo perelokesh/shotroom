@@ -15,7 +15,8 @@
     "verify:delete": "tsx --env-file=../../.env scripts/verify-delete.ts",
     "verify:unfinished": "tsx --env-file=../../.env scripts/verify-unfinished.ts",
     "seed:demo": "tsx --env-file=../../.env scripts/seed-demo.ts",
-    "verify:sharing": "tsx --env-file=../../.env scripts/verify-sharing.ts"
+    "verify:sharing": "tsx --env-file=../../.env scripts/verify-sharing.ts",
+    "verify:crm": "tsx --env-file=../../.env scripts/verify-crm.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1181.0",

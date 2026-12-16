@@ -39,7 +39,8 @@
     "verify:delete": "pnpm --filter @shotroom/api verify:delete",
     "verify:unfinished": "pnpm --filter @shotroom/api verify:unfinished",
     "verify:sharing": "pnpm --filter @shotroom/api verify:sharing",
-    "verify": "pnpm verify:auth && pnpm verify:upload && pnpm verify:processing && pnpm verify:delete && pnpm verify:unfinished && pnpm verify:sharing",
+    "verify:crm": "pnpm --filter @shotroom/api verify:crm",
+    "verify": "pnpm verify:auth && pnpm verify:upload && pnpm verify:processing && pnpm verify:delete && pnpm verify:unfinished && pnpm verify:sharing && pnpm verify:crm",
     "e2e": "pnpm --filter @shotroom/web e2e",
     "prepare": "husky"
   },

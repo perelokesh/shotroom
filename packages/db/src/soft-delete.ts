@@ -28,10 +28,11 @@ const reads = {
 };
 
 /**
- * Makes every read of `company` and `image` skip deleted rows, also inside transactions.
+ * Makes every read of companies, images, enquiries, projects and events skip deleted rows, also
+ * inside transactions.
  *
  * What it does NOT cover, because Prisma only shows an extension the outermost query:
- * - a company or image reached through another model (`include`, `select`, or a relation in `where`).
+ * - a row of those models reached through another model (`include`, `select`, or a relation in `where`).
  *   Those queries must still say `deletedAt: null` themselves;
  * - writes (`updateMany`, `delete`...), which must be able to restore and remove deleted rows;
  * - raw SQL.
@@ -41,7 +42,7 @@ const reads = {
 export function withSoftDelete(prisma: PrismaClient) {
   return prisma.$extends({
     name: 'soft-delete',
-    query: { company: reads, image: reads },
+    query: { company: reads, image: reads, enquiry: reads, project: reads, event: reads },
     client: {
       /**
        * The same client and connections, without the filter. For the few places that need deleted

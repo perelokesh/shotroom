@@ -45,17 +45,22 @@ model Company {
   /// Soft delete. Every query for company data must filter on deletedAt: null.
   deletedAt DateTime?
 
-  images          Image[]
-  imageVersions   ImageVersion[]
-  memberships     Membership[]
-  shareLinks      ShareLink[]
-  shareLinkImages ShareLinkImage[]
-  shareLikes      ShareLike[]
-  tags            Tag[]
-  imageTags       ImageTag[]
-  clients         Client[]
-  clientVisitors  ClientVisitor[]
-  downloadEvents  DownloadEvent[]
+  images             Image[]
+  imageVersions      ImageVersion[]
+  memberships        Membership[]
+  shareLinks         ShareLink[]
+  shareLinkImages    ShareLinkImage[]
+  shareLikes         ShareLike[]
+  tags               Tag[]
+  imageTags          ImageTag[]
+  clients            Client[]
+  clientVisitors     ClientVisitor[]
+  downloadEvents     DownloadEvent[]
+  enquiries          Enquiry[]
+  projects           Project[]
+  events             Event[]
+  photographers      Photographer[]
+  eventPhotographers EventPhotographer[]
 }
 
 /// One photo. The files that belong to it are ImageVersion rows.
@@ -83,16 +88,20 @@ model Image {
   /// An earlier photo of the same studio with exactly the same original file (same SHA-256), found by
   /// the worker. The studio is told, and decides which to keep.
   duplicateOfId   String?
-  duplicateOf     Image?      @relation("Duplicates", fields: [duplicateOfId], references: [id], onDelete: SetNull)
-  duplicates      Image[]     @relation("Duplicates")
+  duplicateOf     Image?    @relation("Duplicates", fields: [duplicateOfId], references: [id], onDelete: SetNull)
+  duplicates      Image[]   @relation("Duplicates")
+  /// The part of a project the photo was taken at, such as the haldi. Null: not sorted yet.
+  eventId         String?
+  event           Event?    @relation(fields: [eventId], references: [id], onDelete: SetNull)
 
-  versions   ImageVersion[]
-  shareLinks ShareLinkImage[]
-  likes      ShareLike[]
+  versions       ImageVersion[]
+  shareLinks     ShareLinkImage[]
+  likes          ShareLike[]
   tags           ImageTag[]
   downloadEvents DownloadEvent[]
 
   @@index([companyId, createdAt])
+  @@index([eventId])
 }
 
 /// One stored file of a photo. Storage keys live here and nowhere else; the database never stores URLs.
@@ -149,6 +158,9 @@ model ShareLink {
   revokedAt   DateTime?
   /// The qualities the client may download. Empty: the client can only look.
   downloads   DownloadQuality[] @default([ORIGINAL, JPEG_COPY, WEB_COPY])
+  /// The project the gallery belongs to. Null: a link made before projects, or outside one.
+  projectId   String?
+  project     Project?          @relation(fields: [projectId], references: [id], onDelete: SetNull)
   createdAt   DateTime          @default(now())
   updatedAt   DateTime          @updatedAt
 
@@ -157,6 +169,7 @@ model ShareLink {
   downloadEvents DownloadEvent[]
 
   @@index([companyId, createdAt])
+  @@index([projectId])
 }
 
 /// One photo of a share link, in the order the client sees them.
@@ -308,6 +321,7 @@ model Client {
   createdAt DateTime        @default(now())
   updatedAt DateTime        @updatedAt
   visitors  ClientVisitor[]
+  projects  Project[]
 
   @@unique([companyId, email])
   @@index([companyId])
@@ -342,4 +356,141 @@ model DownloadEvent {
 
   @@index([shareLinkId, createdAt])
   @@index([companyId, createdAt])
+}
+
+/// Where an enquiry stands. BOOKED is set only by converting it into a project.
+enum EnquiryStatus {
+  NEW
+  CONTACTED
+  QUOTED
+  BOOKED
+  LOST
+}
+
+/// Someone asking the studio about a shoot. In MVP 1 the studio types these in itself.
+model Enquiry {
+  id        String        @id @default(uuid(7))
+  companyId String
+  company   Company       @relation(fields: [companyId], references: [id])
+  /// Who is asking.
+  name      String
+  /// Stored in lower case, so converting finds the client with the same email.
+  email     String?
+  phone     String?
+  /// Free words, such as "Wedding" or "Newborn".
+  eventType String?
+  /// The day of the shoot, when known. A calendar day, without a time or time zone.
+  eventDate DateTime?     @db.Date
+  location  String?
+  /// What they wrote, or the studio's notes about the call.
+  message   String?
+  status    EnquiryStatus @default(NEW)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+  /// Soft delete. Every query for enquiries must filter on deletedAt: null.
+  deletedAt DateTime?
+
+  project Project?
+
+  @@index([companyId, status])
+  @@index([companyId, eventDate])
+  @@index([companyId, createdAt])
+}
+
+enum ProjectStatus {
+  /// Booked; the shoot has not happened yet.
+  PLANNED
+  /// Shot, being edited.
+  IN_PROGRESS
+  /// Photos handed over.
+  DELIVERED
+  CANCELLED
+}
+
+/// A booked job for one client: one or more events, their photos and galleries.
+model Project {
+  id        String        @id @default(uuid(7))
+  companyId String
+  company   Company       @relation(fields: [companyId], references: [id])
+  name      String
+  clientId  String
+  client    Client        @relation(fields: [clientId], references: [id])
+  /// The enquiry it was converted from. Unique: an enquiry becomes at most one project.
+  enquiryId String?       @unique
+  enquiry   Enquiry?      @relation(fields: [enquiryId], references: [id])
+  status    ProjectStatus @default(PLANNED)
+  /// The main day, when known. Each event has its own day.
+  date      DateTime?     @db.Date
+  notes     String?
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+  /// Soft delete. Every query for projects must filter on deletedAt: null.
+  deletedAt DateTime?
+
+  events     Event[]
+  shareLinks ShareLink[]
+
+  @@index([companyId, status])
+  @@index([companyId, date])
+  @@index([companyId, createdAt])
+  @@index([clientId])
+}
+
+/// One part of a project on one day, such as the haldi or the reception.
+model Event {
+  id        String    @id @default(uuid(7))
+  companyId String
+  company   Company   @relation(fields: [companyId], references: [id])
+  projectId String
+  project   Project   @relation(fields: [projectId], references: [id])
+  name      String
+  /// A calendar day, without a time or time zone.
+  date      DateTime? @db.Date
+  /// "16:30", as the studio wrote it. A wall-clock time at the venue.
+  startTime String?
+  location  String?
+  notes     String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  /// Soft delete. Every query for events must filter on deletedAt: null.
+  deletedAt DateTime?
+
+  photographers EventPhotographer[]
+  images        Image[]
+
+  @@index([companyId, date])
+  @@index([projectId])
+}
+
+/// Someone the studio sends to shoot: staff or a freelancer. They need no login. Turned off with
+/// active = false rather than deleted, so past events still show who shot them.
+model Photographer {
+  id        String   @id @default(uuid(7))
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id])
+  name      String
+  email     String?
+  phone     String?
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  events EventPhotographer[]
+
+  @@index([companyId, active])
+  @@index([companyId, createdAt])
+}
+
+/// Who shoots which event, and as what ("Lead", "Second shooter", "Video").
+model EventPhotographer {
+  eventId        String
+  event          Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  photographerId String
+  photographer   Photographer @relation(fields: [photographerId], references: [id])
+  companyId      String
+  company        Company      @relation(fields: [companyId], references: [id])
+  role           String?
+
+  @@id([eventId, photographerId])
+  @@index([photographerId])
 }

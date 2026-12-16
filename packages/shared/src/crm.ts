@@ -1,0 +1,257 @@
+import { z } from 'zod';
+
+// The studio's CRM: enquiries, the projects they become, each project's events, and the team that
+// shoots them. In MVP 1 the studio enters enquiries itself.
+//
+// Update requests: a field left out stays as it is; null clears an optional field.
+
+/** A calendar day as "2027-02-14". No time and no time zone: a wedding is on a day, wherever it is. */
+export const calendarDaySchema = z.iso.date();
+
+const name = z.string().trim().min(1).max(120);
+const shortText = (max: number) => z.string().trim().min(1).max(max);
+/** Optional text: an empty string means none. */
+const optionalText = (max: number) =>
+  shortText(max)
+    .nullable()
+    .optional()
+    .or(z.literal('').transform(() => null));
+const email = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .max(254)
+  .pipe(z.email())
+  .nullable()
+  .optional()
+  .or(z.literal('').transform(() => null));
+
+/** Every update must change something. */
+const changesSomething = (change: object) =>
+  Object.values(change).some((value) => value !== undefined);
+const CHANGE_NOTHING = { message: 'change at least one field' };
+
+/** One page of a list, newest first. `nextCursor` asks for the next page; null at the end. */
+const page = <T extends z.ZodType>(item: T) =>
+  z.object({ items: z.array(item), nextCursor: z.string().nullable() });
+
+// --- Enquiries ---------------------------------------------------------------------------------
+
+export const ENQUIRY_STATUSES = ['NEW', 'CONTACTED', 'QUOTED', 'BOOKED', 'LOST'] as const;
+export const enquiryStatusSchema = z.enum(ENQUIRY_STATUSES);
+export type EnquiryStatus = z.infer<typeof enquiryStatusSchema>;
+/** The statuses a studio sets by hand. BOOKED comes only from converting the enquiry. */
+export const manualEnquiryStatusSchema = enquiryStatusSchema.exclude(['BOOKED']);
+
+const enquiryFields = {
+  name,
+  email,
+  phone: optionalText(40),
+  eventType: optionalText(60),
+  eventDate: calendarDaySchema.nullable().optional(),
+  location: optionalText(200),
+  message: optionalText(5000),
+};
+
+export const createEnquiryRequestSchema = z.object({
+  ...enquiryFields,
+  status: manualEnquiryStatusSchema.optional(),
+});
+export type CreateEnquiryRequest = z.input<typeof createEnquiryRequestSchema>;
+/** A create request after checking: trimmed, emails in lower case, empty strings as null. */
+export type NewEnquiry = z.output<typeof createEnquiryRequestSchema>;
+
+export const updateEnquiryRequestSchema = z
+  .object({ ...enquiryFields, name: name.optional(), status: manualEnquiryStatusSchema.optional() })
+  .refine(changesSomething, CHANGE_NOTHING);
+export type UpdateEnquiryRequest = z.input<typeof updateEnquiryRequestSchema>;
+export type EnquiryChange = z.output<typeof updateEnquiryRequestSchema>;
+
+export const enquirySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  email: z.string().nullable(),
+  phone: z.string().nullable(),
+  eventType: z.string().nullable(),
+  eventDate: calendarDaySchema.nullable(),
+  location: z.string().nullable(),
+  message: z.string().nullable(),
+  status: enquiryStatusSchema,
+  /** The project it was converted into; null until it is booked. */
+  projectId: z.string().nullable(),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+});
+export type Enquiry = z.infer<typeof enquirySchema>;
+
+export const enquiryResponseSchema = z.object({ enquiry: enquirySchema });
+export type EnquiryResponse = z.infer<typeof enquiryResponseSchema>;
+export const enquiryListResponseSchema = page(enquirySchema);
+export type EnquiryListResponse = z.infer<typeof enquiryListResponseSchema>;
+
+/** Turning an enquiry into a booked project. The name defaults to the enquiry's. */
+export const convertEnquiryRequestSchema = z.object({ projectName: name.optional() });
+export type ConvertEnquiryRequest = z.input<typeof convertEnquiryRequestSchema>;
+
+// --- Projects ----------------------------------------------------------------------------------
+
+export const PROJECT_STATUSES = ['PLANNED', 'IN_PROGRESS', 'DELIVERED', 'CANCELLED'] as const;
+export const projectStatusSchema = z.enum(PROJECT_STATUSES);
+export type ProjectStatus = z.infer<typeof projectStatusSchema>;
+
+export const updateProjectRequestSchema = z
+  .object({
+    name: name.optional(),
+    status: projectStatusSchema.optional(),
+    date: calendarDaySchema.nullable().optional(),
+    notes: optionalText(5000),
+  })
+  .refine(changesSomething, CHANGE_NOTHING);
+export type UpdateProjectRequest = z.input<typeof updateProjectRequestSchema>;
+export type ProjectChange = z.output<typeof updateProjectRequestSchema>;
+
+export const projectClientSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  email: z.string().nullable(),
+});
+
+export const projectSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  status: projectStatusSchema,
+  date: calendarDaySchema.nullable(),
+  notes: z.string().nullable(),
+  client: projectClientSchema,
+  enquiryId: z.string().nullable(),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+});
+export type Project = z.infer<typeof projectSchema>;
+
+// --- Team --------------------------------------------------------------------------------------
+
+export const createPhotographerRequestSchema = z.object({
+  name,
+  email,
+  phone: optionalText(40),
+});
+export type CreatePhotographerRequest = z.input<typeof createPhotographerRequestSchema>;
+export type NewPhotographer = z.output<typeof createPhotographerRequestSchema>;
+
+/** `active: false` takes someone off the team; past events still show them. */
+export const updatePhotographerRequestSchema = z
+  .object({
+    name: name.optional(),
+    email,
+    phone: optionalText(40),
+    active: z.boolean().optional(),
+  })
+  .refine(changesSomething, CHANGE_NOTHING);
+export type UpdatePhotographerRequest = z.input<typeof updatePhotographerRequestSchema>;
+export type PhotographerChange = z.output<typeof updatePhotographerRequestSchema>;
+
+export const photographerSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  email: z.string().nullable(),
+  phone: z.string().nullable(),
+  active: z.boolean(),
+  createdAt: z.iso.datetime(),
+});
+export type Photographer = z.infer<typeof photographerSchema>;
+
+export const photographerResponseSchema = z.object({ photographer: photographerSchema });
+export type PhotographerResponse = z.infer<typeof photographerResponseSchema>;
+export const teamListResponseSchema = page(photographerSchema);
+export type TeamListResponse = z.infer<typeof teamListResponseSchema>;
+
+// --- Events ------------------------------------------------------------------------------------
+
+/** Who shoots an event. Sending the list replaces the one there was. */
+export const eventAssignmentSchema = z.object({
+  photographerId: z.uuid(),
+  role: optionalText(60),
+});
+const assignments = z
+  .array(eventAssignmentSchema)
+  .max(20)
+  .refine(
+    (list) => new Set(list.map((item) => item.photographerId)).size === list.length,
+    'each photographer once',
+  );
+
+const eventFields = {
+  name: shortText(120),
+  date: calendarDaySchema.nullable().optional(),
+  /** "16:30", the time at the venue. */
+  startTime: z
+    .string()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'a time such as 16:30')
+    .nullable()
+    .optional()
+    .or(z.literal('').transform(() => null)),
+  location: optionalText(200),
+  notes: optionalText(5000),
+  photographers: assignments.optional(),
+};
+
+export const createEventRequestSchema = z.object(eventFields);
+export type CreateEventRequest = z.input<typeof createEventRequestSchema>;
+export type NewEvent = z.output<typeof createEventRequestSchema>;
+
+export const updateEventRequestSchema = z
+  .object({ ...eventFields, name: eventFields.name.optional() })
+  .refine(changesSomething, CHANGE_NOTHING);
+export type UpdateEventRequest = z.input<typeof updateEventRequestSchema>;
+export type EventEdit = z.output<typeof updateEventRequestSchema>;
+
+export const eventSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  name: z.string(),
+  date: calendarDaySchema.nullable(),
+  startTime: z.string().nullable(),
+  location: z.string().nullable(),
+  notes: z.string().nullable(),
+  photographers: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      role: z.string().nullable(),
+      active: z.boolean(),
+    }),
+  ),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+});
+export type ProjectEvent = z.infer<typeof eventSchema>;
+
+export const eventResponseSchema = z.object({ event: eventSchema });
+export type EventResponse = z.infer<typeof eventResponseSchema>;
+
+// --- Projects, with their events ---------------------------------------------------------------
+
+export const projectDetailSchema = projectSchema.extend({ events: z.array(eventSchema) });
+export type ProjectDetail = z.infer<typeof projectDetailSchema>;
+
+export const projectResponseSchema = z.object({ project: projectDetailSchema });
+export type ProjectResponse = z.infer<typeof projectResponseSchema>;
+export const projectListResponseSchema = page(projectSchema);
+export type ProjectListResponse = z.infer<typeof projectListResponseSchema>;
+
+export const convertEnquiryResponseSchema = z.object({
+  enquiry: enquirySchema,
+  project: projectDetailSchema,
+});
+export type ConvertEnquiryResponse = z.infer<typeof convertEnquiryResponseSchema>;
+
+// --- Photos ------------------------------------------------------------------------------------
+
+/** Puts a photo under one event of the studio, or (null) takes it out. */
+export const updateImageRequestSchema = z.object({ eventId: z.uuid().nullable() });
+export type UpdateImageRequest = z.infer<typeof updateImageRequestSchema>;
+export const updateImageResponseSchema = z.object({
+  image: z.object({ id: z.string(), eventId: z.string().nullable() }),
+});
+export type UpdateImageResponse = z.infer<typeof updateImageResponseSchema>;
