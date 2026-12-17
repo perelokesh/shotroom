@@ -1,6 +1,6 @@
 import type { ClientSummary } from '@shotroom/shared';
-import { useEffect, useState } from 'react';
-import { SessionEndedError } from '../photos/api';
+import { onePage } from '../api/cursorList';
+import { useCursorList } from '../api/useCursorList';
 import { fetchClients, formatDay } from './api';
 
 /**
@@ -8,20 +8,14 @@ import { fetchClients, formatDay } from './api';
  * their name in a gallery, after their first like or download.
  */
 export function ClientsPage({ onSessionEnded }: { onSessionEnded: () => void }) {
-  const [clients, setClients] = useState<ClientSummary[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchClients(controller.signal)
-      .then(setClients)
-      .catch((failure: unknown) => {
-        if (controller.signal.aborted) return;
-        if (failure instanceof SessionEndedError) return onSessionEnded();
-        setError(failure instanceof Error ? failure.message : 'Could not load your clients.');
-      });
-    return () => controller.abort();
-  }, [onSessionEnded]);
+  const { items: clients, error } = useCursorList<ClientSummary>({
+    key: 'clients',
+    // The API sends every client in one answer.
+    load: async (_cursor, signal) => onePage(await fetchClients(signal)),
+    idOf: (client) => client.id,
+    onSessionEnded,
+    fallback: 'Could not load your clients.',
+  });
 
   return (
     <section aria-labelledby="clients-heading" className="clients">

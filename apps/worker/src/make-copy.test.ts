@@ -66,6 +66,8 @@ function setup(
   return { deps: { repo, files, reader, tempRoot }, saved, puts };
 }
 
+const REF = { companyId: 'co-1', imageId: 'img-1' };
+
 describe('makeCopy', () => {
   it('makes a grid image from the stored preview, 1080 px on its longest side', async () => {
     const preview = await picture(1365, 2048);
@@ -76,14 +78,14 @@ describe('makeCopy', () => {
       file: preview,
       stored: preview.length,
     });
-    expect(await makeCopy(deps, 'img-1', 'GRID')).toBe('made');
+    expect(await makeCopy(deps, REF, 'GRID')).toBe('made');
     expect(puts[0]?.key).toBe('c/co-1/i/img-1/grid.webp');
     expect(saved[0]).toMatchObject({ kind: 'GRID', width: 720, height: 1080 });
   });
 
   it('cannot make a grid image for a photo without a preview', async () => {
     const { deps, puts } = setup({ target: { preview: null } });
-    expect(await makeCopy(deps, 'img-1', 'GRID')).toBe('unavailable');
+    expect(await makeCopy(deps, REF, 'GRID')).toBe('unavailable');
     expect(puts).toEqual([]);
   });
 
@@ -91,7 +93,7 @@ describe('makeCopy', () => {
     const { deps, saved, puts } = setup({
       source: { input: await picture(6000, 4000), rawOrientation: 6 },
     });
-    expect(await makeCopy(deps, 'img-1', 'JPEG_COPY')).toBe('made');
+    expect(await makeCopy(deps, REF, 'JPEG_COPY')).toBe('made');
     expect(puts[0]?.key).toBe('c/co-1/i/img-1/jpeg-copy.jpg');
     const meta = await sharp(puts[0]!.body).metadata();
     expect([meta.width, meta.height]).toEqual([4000, 6000]);
@@ -103,7 +105,7 @@ describe('makeCopy', () => {
     const { deps, saved } = setup({
       source: { input: await picture(6000, 4000), rawOrientation: null },
     });
-    expect(await makeCopy(deps, 'img-1', 'WEB_COPY')).toBe('made');
+    expect(await makeCopy(deps, REF, 'WEB_COPY')).toBe('made');
     expect(saved[0]).toMatchObject({
       kind: 'WEB_COPY',
       storageKey: 'c/co-1/i/img-1/web-copy.jpg',
@@ -114,20 +116,20 @@ describe('makeCopy', () => {
 
   it('skips a copy that exists, and a photo that is gone', async () => {
     expect(
-      await makeCopy(setup({ target: { existing: ['WEB_COPY'] } }).deps, 'img-1', 'WEB_COPY'),
+      await makeCopy(setup({ target: { existing: ['WEB_COPY'] } }).deps, REF, 'WEB_COPY'),
     ).toBe('skipped');
-    expect(await makeCopy(setup({ target: null }).deps, 'img-1', 'WEB_COPY')).toBe('skipped');
+    expect(await makeCopy(setup({ target: null }).deps, REF, 'WEB_COPY')).toBe('skipped');
   });
 
   it('says unavailable when the file has no picture to work from', async () => {
     const { deps, puts } = setup({ source: null });
-    expect(await makeCopy(deps, 'img-1', 'JPEG_COPY')).toBe('unavailable');
+    expect(await makeCopy(deps, REF, 'JPEG_COPY')).toBe('unavailable');
     expect(puts).toEqual([]);
   });
 
   it('throws when the stored original is not the size it should be, and cleans up', async () => {
     const { deps } = setup({ stored: 10 });
-    await expect(makeCopy(deps, 'img-1', 'JPEG_COPY')).rejects.toThrow('1000 were expected');
+    await expect(makeCopy(deps, REF, 'JPEG_COPY')).rejects.toThrow('1000 were expected');
     expect(await readdir(tempRoot)).toEqual([]);
   });
 });

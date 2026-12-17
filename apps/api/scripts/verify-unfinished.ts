@@ -8,11 +8,13 @@ import { createPrismaClient } from '@shotroom/db';
 import type { ImageSummary } from '@shotroom/shared';
 import { createStorageClient, createUploadStorage } from '@shotroom/storage';
 import { md5 } from './upload-small';
-import { signUpWithStudio, type Client } from './signed-in-client';
+import { makeProject, signUpWithStudio, type Client } from './signed-in-client';
 
 const env = loadEnv();
 const api = `http://localhost:${env.API_PORT}`;
-const prisma = createPrismaClient(env.DATABASE_URL);
+const prisma = createPrismaClient(env.DATABASE_URL).$unscoped(
+  'verify script: inspects rows of the studios it made, from outside the API',
+);
 const client = createStorageClient({
   endpoint: env.S3_ENDPOINT,
   region: env.S3_REGION,
@@ -29,11 +31,11 @@ function check(ok: boolean, message: string) {
 }
 
 /** Starts an upload and sends its only part, but never completes it, like a tab that was closed. */
-async function startAndAbandon(me: Client, name: string) {
+async function startAndAbandon(me: Client, name: string, projectId: string) {
   const plan = (await (
     await me.call('/uploads', {
       method: 'POST',
-      body: JSON.stringify({ filename: name, bytes: 5 }),
+      body: JSON.stringify({ projectId, filename: name, bytes: 5 }),
     })
   ).json()) as { imageId: string };
   const checksum = md5('hello');
@@ -67,10 +69,11 @@ async function listed(me: Client): Promise<ImageSummary[]> {
 }
 
 try {
-  const me = await signUpWithStudio(api, env.WEB_ORIGIN, 'verify-unfinished');
+  const me = await signUpWithStudio(api, env.WEB_ORIGIN[0], 'verify-unfinished');
+  const projectId = await makeProject(me);
 
   // 1. The studio deletes an unfinished upload from the library.
-  const deleted = await startAndAbandon(me, 'closed-tab.jpg');
+  const deleted = await startAndAbandon(me, 'closed-tab.jpg', projectId);
   check(
     !(await partsGone(deleted.storageKey, deleted.uploadId)),
     'the part is in storage at first',
@@ -96,7 +99,7 @@ try {
   check(complete.status === 404, 'a tab that wakes up cannot complete it any more (404)');
 
   // 2. Nobody does anything: after a day, the worker releases it.
-  const abandoned = await startAndAbandon(me, 'slept-laptop.nef');
+  const abandoned = await startAndAbandon(me, 'slept-laptop.nef', projectId);
   await prisma.image.update({
     where: { id: abandoned.imageId },
     data: { createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000) },

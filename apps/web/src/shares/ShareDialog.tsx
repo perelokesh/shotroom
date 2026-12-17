@@ -14,11 +14,17 @@ import {
   shareUrl,
 } from './api';
 
-/** Makes a link for the chosen photos, then shows the address to copy. */
+/**
+ * Makes a link for chosen photos of one project, then shows the address to copy. A link belongs to
+ * its project: the server refuses a photo of another one.
+ */
 export function ShareDialog({
+  project,
   imageIds,
   onClose,
 }: {
+  project: { id: string; name: string };
+  /** Photos of `project` only. */
   imageIds: readonly string[];
   onClose: (created: ShareSummary | null) => void;
 }) {
@@ -52,6 +58,7 @@ export function ShareDialog({
     try {
       setCreated(
         await createShare({
+          projectId: project.id,
           name: name.trim(),
           imageIds: [...imageIds],
           expiresInDays: expiryDays(expiry),
@@ -86,6 +93,7 @@ export function ShareDialog({
       {!created || !url ? (
         <form onSubmit={(event) => void submit(event)}>
           <h3 id="share-dialog-title">Share {photos}</h3>
+          <p className="muted">From {project.name}</p>
           <label className="field">
             Gallery name
             <input

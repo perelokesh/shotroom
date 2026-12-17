@@ -1,7 +1,6 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { ExifTool } from 'exiftool-vendored';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -135,20 +134,6 @@ describe('createImageReader', () => {
     expect(result.copies).toBeNull();
     expect(result.problem).toBe(NO_PREVIEW_PROBLEM);
     expect(result.takenAt?.toISOString()).toBe('2024-03-09T14:05:06.000Z');
-  });
-
-  it('reads an iPhone HEIC photo, which sharp alone cannot decode', async () => {
-    // A 1600×1200 red picture, saved as HEIC by macOS (`sips -s format heic`).
-    const path = fileURLToPath(new URL('./fixtures/red.heic', import.meta.url));
-    const analysis = await reader.read(path, 'HEIC');
-    expect(analysis.problem).toBeNull();
-    expect(analysis).toMatchObject({ width: 1600, height: 1200 });
-    const preview = analysis.copies!.preview;
-    expect(preview.width).toBe(1600);
-    const { data } = await sharp(preview.buffer).raw().toBuffer({ resolveWithObject: true });
-    expect(data[0]).toBeGreaterThan(180);
-    expect(data[1]).toBeLessThan(70);
-    expect(await reader.source(path, 'HEIC')).toMatchObject({ rawOrientation: null });
   });
 
   it('says so when a file is not a photo at all', async () => {

@@ -15,6 +15,8 @@ createRoot(root).render(
       <Routes>
         {/* Clients: no login, the token is the key. */}
         <Route path="/s/:token" element={<ClientGallery />} />
+        {/* The same gallery under the studio's address, where its own host name is not set up. */}
+        <Route path="/g/:slug/s/:token" element={<ClientGallery />} />
         {/* From the password email. Works without a login. */}
         <Route path="/reset-password" element={<ResetPasswordPage />} />
         {/* The studio's own screens. */}

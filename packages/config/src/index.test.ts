@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseEnv } from './index';
+import { isAllowedOrigin, parseEnv, studioSlugFromHost } from './index';
 
 const valid = {
   WEB_ORIGIN: 'http://localhost:5173',
@@ -94,5 +94,48 @@ describe('TRUST_PROXY', () => {
     ]) {
       expect(() => read(bad), bad).toThrow(/TRUST_PROXY/);
     }
+  });
+});
+
+describe('WEB_ORIGIN', () => {
+  it('is a list whose first entry is the main address', () => {
+    expect(parseEnv(valid).WEB_ORIGIN).toEqual(['http://localhost:5173']);
+    const both = 'https://shootroom.app, https://*.shootroom.app/';
+    expect(parseEnv({ ...valid, WEB_ORIGIN: both }).WEB_ORIGIN).toEqual([
+      'https://shootroom.app',
+      'https://*.shootroom.app',
+    ]);
+  });
+
+  it('refuses a wildcard first, paths, and things that are not origins', () => {
+    for (const bad of [
+      'https://*.shootroom.app',
+      'https://shootroom.app/app',
+      'shootroom.app',
+      '',
+    ]) {
+      expect(() => parseEnv({ ...valid, WEB_ORIGIN: bad })).toThrow(/WEB_ORIGIN/);
+    }
+  });
+
+  const origins = ['https://shootroom.app', 'https://*.shootroom.app', 'http://*.localhost:5173'];
+
+  it('allows the listed origins and one studio label under a wildcard', () => {
+    expect(isAllowedOrigin('https://shootroom.app', origins)).toBe(true);
+    expect(isAllowedOrigin('https://rao-studio.shootroom.app', origins)).toBe(true);
+    expect(isAllowedOrigin('http://rao.localhost:5173', origins)).toBe(true);
+    expect(isAllowedOrigin('http://rao.shootroom.app', origins)).toBe(false);
+    expect(isAllowedOrigin('https://a.b.shootroom.app', origins)).toBe(false);
+    expect(isAllowedOrigin('https://evilshootroom.app', origins)).toBe(false);
+    expect(isAllowedOrigin('https://shootroom.app.evil.test', origins)).toBe(false);
+  });
+
+  it('reads the studio slug from a host', () => {
+    expect(studioSlugFromHost('rao-studio.shootroom.app', origins)).toBe('rao-studio');
+    expect(studioSlugFromHost('Rao.LOCALHOST:5173', origins)).toBe('rao');
+    expect(studioSlugFromHost('shootroom.app', origins)).toBeNull();
+    expect(studioSlugFromHost('a.b.shootroom.app', origins)).toBeNull();
+    expect(studioSlugFromHost('rao.localhost:3000', origins)).toBeNull();
+    expect(studioSlugFromHost(undefined, origins)).toBeNull();
   });
 });

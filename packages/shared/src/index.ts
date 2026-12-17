@@ -23,3 +23,5 @@ export * from './uploads';
 export * from './studios';
 export * from './shares';
 export * from './crm';
+export * from './brand';
+export * from './studio-profile';

@@ -5,7 +5,7 @@ import type { UploadImageKind } from '@shotroom/shared';
 import { imageVersionKey } from '@shotroom/storage';
 import type { ImageReader } from './imaging/reader';
 import { extensionFor, gridImage, makeDownloadCopy } from './imaging/variants';
-import type { Files } from './process-image';
+import type { Files, ImageRef } from './process-image';
 
 /** Download copies, and the gallery's grid image for photos processed before it existed. */
 export type CopyKind = 'JPEG_COPY' | 'WEB_COPY' | 'GRID';
@@ -23,8 +23,8 @@ export interface CopyTarget {
 }
 
 export interface CopyRepo {
-  /** A photo that is uploaded and not deleted, or null. */
-  findForCopy(imageId: string): Promise<CopyTarget | null>;
+  /** A photo of this studio that is uploaded and not deleted, or null. */
+  findForCopy(ref: ImageRef): Promise<CopyTarget | null>;
   saveCopy(input: {
     imageId: string;
     companyId: string;
@@ -56,10 +56,10 @@ const STORAGE_NAMES = { JPEG_COPY: 'jpeg-copy', WEB_COPY: 'web-copy', GRID: 'gri
  */
 export async function makeCopy(
   deps: MakeCopyDeps,
-  imageId: string,
+  ref: ImageRef,
   kind: CopyKind,
 ): Promise<MakeCopyOutcome> {
-  const target = await deps.repo.findForCopy(imageId);
+  const target = await deps.repo.findForCopy(ref);
   if (!target || target.existing.includes(kind)) return 'skipped';
   if (kind === 'GRID' && !target.preview) return 'unavailable';
 
@@ -84,13 +84,13 @@ export async function makeCopy(
     }
     const storageKey = imageVersionKey(
       target.companyId,
-      imageId,
+      target.imageId,
       STORAGE_NAMES[kind],
       extensionFor(copy),
     );
     await deps.files.put(storageKey, copy.buffer, copy.contentType);
     await deps.repo.saveCopy({
-      imageId,
+      imageId: target.imageId,
       companyId: target.companyId,
       kind,
       storageKey,

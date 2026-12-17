@@ -12,7 +12,7 @@ import { loadEnv } from '@shotroom/config';
 import { PREVIEW_MAX_EDGE, THUMBNAIL_MAX_EDGE, type ImageSummary } from '@shotroom/shared';
 import sharp from 'sharp';
 import { createTestPhotoMaker, TEST_TAKEN_AT } from './make-test-photos';
-import { signUpWithStudio } from './signed-in-client';
+import { makeProject, signUpWithStudio } from './signed-in-client';
 import { uploadSmallFile, waitForWorker } from './upload-small';
 
 const env = loadEnv();
@@ -48,8 +48,9 @@ const folder = await mkdtemp(join(tmpdir(), 'shotroom-verify-processing-'));
 const maker = createTestPhotoMaker();
 
 try {
-  const me = await signUpWithStudio(api, env.WEB_ORIGIN, 'verify-processing');
-  const other = await signUpWithStudio(api, env.WEB_ORIGIN, 'verify-processing-other');
+  const me = await signUpWithStudio(api, env.WEB_ORIGIN[0], 'verify-processing');
+  const projectId = await makeProject(me);
+  const other = await signUpWithStudio(api, env.WEB_ORIGIN[0], 'verify-processing-other');
 
   // Four photos: a JPEG, a RAW with a preview inside, a RAW without one, and a file that is not a photo.
   const jpegPath = join(folder, 'held-sideways.jpg');
@@ -62,10 +63,10 @@ try {
   await writeFile(junkPath, randomBytes(50_000));
 
   const ids = {
-    jpeg: await uploadSmallFile(me, jpegPath),
-    raw: await uploadSmallFile(me, rawPath),
-    empty: await uploadSmallFile(me, emptyPath),
-    junk: await uploadSmallFile(me, junkPath),
+    jpeg: await uploadSmallFile(me, jpegPath, projectId),
+    raw: await uploadSmallFile(me, rawPath, projectId),
+    empty: await uploadSmallFile(me, emptyPath, projectId),
+    junk: await uploadSmallFile(me, junkPath, projectId),
   };
   console.log('Uploaded four test photos. Waiting for the worker...\n');
   const done: Record<keyof typeof ids, ImageSummary> = {

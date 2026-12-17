@@ -115,6 +115,8 @@ export interface LocalUpload {
   status: 'waiting' | 'uploading' | 'done' | 'failed';
   /** Bytes already sent. */
   loaded: number;
+  /** The project the file goes into, chosen when it was added. It stays when the dialog closes. */
+  project: { id: string; name: string };
   /** Known once the API has created the upload. */
   imageId?: string;
   message?: string;

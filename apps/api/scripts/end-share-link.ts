@@ -15,7 +15,9 @@ if (!id || !/^[0-9a-f-]{36}$/i.test(id)) {
   process.exit(2);
 }
 
-const prisma = createPrismaClient(env.DATABASE_URL);
+const prisma = createPrismaClient(env.DATABASE_URL).$unscoped(
+  'verify script: inspects rows of the studios it made, from outside the API',
+);
 try {
   // The database's own clock, the one the API judges links by. The column holds UTC without a zone.
   const changed = await prisma.$executeRaw`

@@ -1,22 +1,38 @@
 import { randomUUID } from 'node:crypto';
 import { IMAGE_PAGE_SIZE, UPLOAD_PART_SIZE, type LibraryView } from '@shotroom/shared';
 import type { PartInfo, UploadStorage } from '@shotroom/storage';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from './app';
 import type { ImageRepo, ImageRow, UploadRecord } from './images';
 import type { JobQueue } from './jobs';
 import { fakeAccounts } from './test-doubles';
 
-const env = { NODE_ENV: 'test' as const, WEB_ORIGIN: 'http://localhost:5173' };
+const env = { NODE_ENV: 'test' as const, WEB_ORIGIN: ['http://localhost:5173'] as [string] };
 /** The MD5 of "hello", as Content-MD5 carries it. */
 const MD5 = 'XUFAKrxLKna5cZ2REBfFkg==';
 const ok = async () => {};
+
+/** Each test studio's one project, and one of another studio that alice must not reach. */
+const PROJECTS = {
+  alice: {
+    id: '0198f0e0-1234-7abc-8def-0000000000a1',
+    name: 'Priya & Arjun',
+    company: 'studio-alice',
+  },
+  aliceOther: {
+    id: '0198f0e0-1234-7abc-8def-0000000000a2',
+    name: 'Newborn',
+    company: 'studio-alice',
+  },
+  bob: { id: '0198f0e0-1234-7abc-8def-0000000000b1', name: 'Bob wedding', company: 'studio-bob' },
+};
 
 /** A database kept in memory. */
 function memoryRepo() {
   const images = new Map<
     string,
     UploadRecord & {
+      projectId: string;
       filename: string;
       createdAt: Date;
       deletedAt: Date | null;
@@ -41,6 +57,10 @@ function memoryRepo() {
     processingError: null,
     duplicateOf: null,
     tags: [...image.tags].sort(),
+    project: (({ id, name }) => ({ id, name }))(
+      Object.values(PROJECTS).find((project) => project.id === image.projectId)!,
+    ),
+    eventId: null,
     thumbnailKey: null,
     previewKey: null,
     ...image.worker,
@@ -62,11 +82,18 @@ function memoryRepo() {
       .map(toRow)
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1));
   const repo: ImageRepo = {
-    createImage: async ({ companyId, originalFilename, kind }) => {
+    findProject: async (companyId, projectId) => {
+      const project = Object.values(PROJECTS).find(
+        (candidate) => candidate.id === projectId && candidate.company === companyId,
+      );
+      return project ? { id: project.id, name: project.name } : null;
+    },
+    createImage: async ({ companyId, projectId, originalFilename, kind }) => {
       const imageId = randomUUID();
       images.set(imageId, {
         imageId,
         companyId,
+        projectId,
         kind,
         status: 'UPLOADING',
         storageKey: '',
@@ -88,12 +115,13 @@ function memoryRepo() {
       const image = images.get(imageId);
       return image && image.companyId === companyId && !image.deletedAt ? image : null;
     },
-    finishUpload: async (imageId, status) => {
+    finishUpload: async (_companyId, imageId, status) => {
       Object.assign(images.get(imageId)!, { status, uploadId: null });
     },
-    list: async ({ companyId, view, tag, after, limit }) => {
+    list: async ({ companyId, view, tag, projectId, after, limit }) => {
       const rows = studioRows(companyId)
         .filter((row) => inView(row, view))
+        .filter((row) => !projectId || row.project.id === projectId)
         .filter((row) => !tag || row.tags.some((name) => name.toLowerCase() === tag.toLowerCase()))
         .filter(
           (row) =>
@@ -110,8 +138,10 @@ function memoryRepo() {
     },
     findByIds: async (companyId, imageIds) =>
       studioRows(companyId).filter((row) => imageIds.includes(row.id) && !row.deletedAt),
-    counts: async (companyId) => {
-      const rows = studioRows(companyId);
+    counts: async (companyId, projectId) => {
+      const rows = studioRows(companyId).filter(
+        (row) => !projectId || row.project.id === projectId,
+      );
       const count = (view: LibraryView) => rows.filter((row) => inView(row, view)).length;
       return {
         all: count('all'),
@@ -186,6 +216,7 @@ function memoryRepo() {
 function fakeStorage(overrides: Partial<UploadStorage> = {}) {
   const calls: string[] = [];
   const storage: UploadStorage = {
+    signPut: async (key) => `http://storage.test/put/${key}`,
     create: async (key) => {
       calls.push(`create ${key}`);
       return 'upload-1';
@@ -210,10 +241,11 @@ function fakeStorage(overrides: Partial<UploadStorage> = {}) {
 function fakeJobs(overrides: Partial<JobQueue> = {}) {
   const queued: string[] = [];
   const jobs: JobQueue = {
-    processImage: async (imageId) => {
+    processImage: async (_companyId, imageId) => {
       queued.push(imageId);
     },
     makeCopy: async () => {},
+    processLogo: async () => {},
     ...overrides,
   };
   return { jobs, queued };
@@ -257,7 +289,7 @@ async function start(filename = 'IMG_0001.JPG', bytes = 1000, extra: object = {}
   const response = await send({
     method: 'POST',
     url: '/uploads',
-    payload: { filename, bytes, ...extra },
+    payload: { projectId: PROJECTS.alice.id, filename, bytes, ...extra },
   });
   return {
     response,
@@ -280,19 +312,51 @@ describe('POST /uploads', () => {
     expect(body.partCount).toBe(4);
   });
 
-  it('accepts an iPhone HEIC photo', async () => {
-    setup();
-    const { response, body } = await start('IMG_0001.HEIC');
-    expect(response.statusCode).toBe(200);
-    expect(body.partCount).toBe(1);
+  it('refuses a phone picture, and says how to get a file that works', async () => {
+    const { images } = setup();
+    for (const name of ['IMG_0001.HEIC', 'IMG_0002.heif']) {
+      const { response } = await start(name);
+      expect(response.statusCode).toBe(400);
+      expect(response.json().error).toBe('Set your camera to save JPEG or RAW, then upload again.');
+    }
+    expect(images.size).toBe(0);
   });
 
   it('rejects other files with a clear message', async () => {
     const { images } = setup();
     const { response } = await start('notes.png');
     expect(response.statusCode).toBe(400);
-    expect(response.json().error).toContain('not supported yet');
+    expect(response.json().error).toContain('Upload JPEG or RAW files');
     expect(images.size).toBe(0);
+  });
+
+  it('stores the project on the photo, and the library names it', async () => {
+    const { images } = setup();
+    const { body } = await start('IMG_0002.JPG');
+    expect(images.get(body.imageId)?.projectId).toBe(PROJECTS.alice.id);
+    const list = await send({ method: 'GET', url: '/images' });
+    expect(list.json().items[0].project).toEqual({ id: PROJECTS.alice.id, name: 'Priya & Arjun' });
+  });
+
+  it('refuses an upload without a project (400)', async () => {
+    const { images } = setup();
+    const response = await send({
+      method: 'POST',
+      url: '/uploads',
+      payload: { filename: 'a.jpg', bytes: 10 },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error).toContain('project');
+    expect(images.size).toBe(0);
+  });
+
+  it("refuses another studio's project as not found (404)", async () => {
+    const { images, calls } = setup();
+    const { response } = await start('a.jpg', 10, { projectId: PROJECTS.bob.id });
+    expect(response.statusCode).toBe(404);
+    expect(response.json().error).toContain('Project not found');
+    expect(images.size).toBe(0);
+    expect(calls).toEqual([]);
   });
 
   it('rejects an empty or oversized request', async () => {
@@ -837,7 +901,12 @@ describe('tags', () => {
   it('puts a tag on photos, lists it with its count, filters by it and takes it off', async () => {
     const { repo } = setup();
     const photo = (companyId: string, originalFilename: string) =>
-      repo.createImage({ companyId, originalFilename, kind: 'JPEG' });
+      repo.createImage({
+        companyId,
+        projectId: companyId === 'studio-bob' ? PROJECTS.bob.id : PROJECTS.alice.id,
+        originalFilename,
+        kind: 'JPEG',
+      });
     const a = await photo('studio-alice', 'a.jpg');
     await photo('studio-alice', 'b.jpg');
     const other = await photo('studio-bob', 'c.jpg');
@@ -869,5 +938,26 @@ describe('tags', () => {
       payload: { imageIds: [a], name: '  ' },
     });
     expect(blank.statusCode).toBe(400);
+  });
+});
+
+describe('project filter', () => {
+  it("lists only one project's photos, and refuses a project id that is not an id", async () => {
+    const { repo } = setup();
+    const list = vi.spyOn(repo, 'list');
+    const a = (await start('a.jpg')).body.imageId;
+    await start('b.jpg', 1000, { projectId: PROJECTS.aliceOther.id });
+
+    const ok = await send({ method: 'GET', url: `/images?projectId=${PROJECTS.alice.id}` });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().items.map((item: { id: string }) => item.id)).toEqual([a]);
+    expect(ok.json().counts.all).toBe(1);
+    expect(list).toHaveBeenLastCalledWith(
+      expect.objectContaining({ companyId: 'studio-alice', projectId: PROJECTS.alice.id }),
+    );
+
+    const bad = await send({ method: 'GET', url: '/images?projectId=nope' });
+    expect(bad.statusCode).toBe(400);
+    expect(list).toHaveBeenCalledTimes(1);
   });
 });

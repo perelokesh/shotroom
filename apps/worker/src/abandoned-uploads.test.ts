@@ -8,11 +8,13 @@ import {
 } from './abandoned-uploads';
 
 const A: AbandonedUpload = {
+  companyId: 'co',
   imageId: 'img-a',
   storageKey: 'c/co/i/img-a/original.jpg',
   uploadId: 'u-a',
 };
 const B: AbandonedUpload = {
+  companyId: 'co',
   imageId: 'img-b',
   storageKey: 'c/co/i/img-b/original.nef',
   uploadId: 'u-b',
@@ -34,7 +36,7 @@ function setup(
         asked.push(input);
         return options.found ?? [A, B];
       },
-      markAbandoned: async (imageId, problem) => {
+      markAbandoned: async ({ imageId }, problem) => {
         if (options.finishedMeanwhile?.includes(imageId)) return false;
         steps.push(`mark ${imageId}: ${problem}`);
         return true;

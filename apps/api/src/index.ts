@@ -5,6 +5,8 @@ import {
   MAKE_COPY_QUEUE_OPTIONS,
   PROCESS_IMAGE_QUEUE,
   PROCESS_IMAGE_QUEUE_OPTIONS,
+  PROCESS_LOGO_QUEUE,
+  PROCESS_LOGO_QUEUE_OPTIONS,
 } from '@shotroom/shared';
 import { assertBucketReachable, createStorageClient, createUploadStorage } from '@shotroom/storage';
 import { PgBoss } from 'pg-boss';
@@ -20,6 +22,7 @@ import { assertDownloadsCanStart, defaultDownloadPolicy } from './download-polic
 import { createJobQueue } from './jobs';
 import { createShareTokens } from './share-tokens';
 import { createPrismaShareRepo } from './shares';
+import { createPrismaStudioProfileRepo } from './studio-profile';
 import { createPrismaTeamRepo } from './team';
 
 const env = loadEnv();
@@ -49,6 +52,7 @@ boss.on('error', (error) => console.error('[api] queue error', error));
 await boss.start();
 await boss.createQueue(PROCESS_IMAGE_QUEUE, PROCESS_IMAGE_QUEUE_OPTIONS);
 await boss.createQueue(MAKE_COPY_QUEUE, MAKE_COPY_QUEUE_OPTIONS);
+await boss.createQueue(PROCESS_LOGO_QUEUE, PROCESS_LOGO_QUEUE_OPTIONS);
 
 const uploadStorage = createUploadStorage({
   client: storage,
@@ -56,6 +60,7 @@ const uploadStorage = createUploadStorage({
   bucket: env.S3_BUCKET,
 });
 const jobs = createJobQueue(boss);
+const profiles = createPrismaStudioProfileRepo(prisma);
 
 const app = buildApp({
   env,
@@ -68,12 +73,13 @@ const app = buildApp({
       createAuth({
         prisma,
         secret: env.BETTER_AUTH_SECRET,
-        webOrigin: env.WEB_ORIGIN,
+        webOrigins: env.WEB_ORIGIN,
         mailer: createSmtpMailer(env.SMTP_URL, env.MAIL_FROM),
         log: (message, error) => app.log.error({ err: error }, message),
       }),
     ),
     studios: createPrismaStudioRepo(prisma),
+    signLogo: (key) => uploadStorage.signDownload(key),
   },
   uploads: {
     repo: createPrismaImageRepo(prisma),
@@ -87,7 +93,10 @@ const app = buildApp({
     storage: uploadStorage,
     jobs,
     downloadPolicy: defaultDownloadPolicy(env),
+    origins: env.WEB_ORIGIN,
+    profiles,
   },
+  profile: { repo: profiles, storage: uploadStorage, jobs },
   crm: {
     enquiries: createPrismaEnquiryRepo(prisma),
     projects: createPrismaProjectRepo(prisma),

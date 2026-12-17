@@ -1,7 +1,7 @@
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
-import type { Env } from '@shotroom/config';
+import { isAllowedOrigin, type Env } from '@shotroom/config';
 import type { Liveness, Readiness } from '@shotroom/shared';
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import {
@@ -20,6 +20,7 @@ import { registerEnquiryRoutes, type EnquiryRepo } from './enquiries';
 import { registerEventRoutes, type EventRepo } from './events';
 import { fail } from './http';
 import { registerProjectRoutes, type ProjectRepo } from './projects';
+import { registerStudioProfileRoutes, type StudioProfileDeps } from './studio-profile';
 import { registerTeamRoutes, type TeamRepo } from './team';
 import { registerUploadRoutes, type UploadDeps } from './uploads';
 
@@ -45,6 +46,8 @@ export interface AppDeps {
   shares?: ShareDeps;
   /** Enquiries, projects, events and team. They need `accounts` too. */
   crm?: CrmDeps;
+  /** The studio's profile and logo. Needs `accounts` too. */
+  profile?: StudioProfileDeps;
 }
 
 const CHECK_TIMEOUT_MS = 2000;
@@ -63,9 +66,12 @@ async function runCheck(check: () => Promise<void>): Promise<{ ok: boolean; erro
   }
 }
 
-/** "/public/shares/AaJI…/photos/1/download" becomes "/public/shares/[token]/photos/1/download". */
+/**
+ * "/public/shares/AaJI…/photos/1/download" becomes "/public/shares/[token]/photos/1/download", and
+ * the same under a studio's path, "/public/g/rao/shares/AaJI…".
+ */
 export function redactShareTokens(url: string): string {
-  return url.replace(/^\/public\/shares\/[^/?#]+/, '/public/shares/[token]');
+  return url.replace(/^(\/public(?:\/g\/[^/?#]+)?)\/shares\/[^/?#]+/, '$1/shares/[token]');
 }
 
 /**
@@ -109,13 +115,18 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       return;
     if (request.url.startsWith('/auth/')) return;
     const origin = request.headers.origin;
-    if (origin !== undefined && origin !== deps.env.WEB_ORIGIN) {
+    if (origin !== undefined && !isAllowedOrigin(origin, deps.env.WEB_ORIGIN)) {
       return fail(reply, 403, 'This request came from another site and was refused.');
     }
   });
 
+  // The web app's addresses: the main one, and each studio's under a wildcard entry. Cookies stay
+  // with the address that set them (Better Auth sets no Domain), so a login on one address is
+  // never sent to another.
   void app.register(cors, {
-    origin: deps.env.WEB_ORIGIN,
+    origin: (origin, callback) => {
+      callback(null, origin !== undefined && isAllowedOrigin(origin, deps.env.WEB_ORIGIN));
+    },
     methods: ['GET', 'HEAD', 'POST', 'PATCH', 'DELETE'],
     credentials: true,
   });
@@ -180,7 +191,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       createMemberGuard(deps.accounts),
       ownerOnly(createMemberGuard(deps.accounts)),
     );
-    const shares = deps.shares;
+    const shares = { ...deps.shares, origins: deps.shares.origins ?? deps.env.WEB_ORIGIN };
     // In its own scope, so the rate limit plugin (registered above) is ready before these routes.
     void app.register(async (scope) => registerPublicShareRoutes(scope, shares));
   }
@@ -188,9 +199,14 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (!deps.accounts) throw new Error('CRM routes need login: pass `accounts` as well.');
     const member = createMemberGuard(deps.accounts);
     registerEnquiryRoutes(app, deps.crm.enquiries, member);
-    registerProjectRoutes(app, deps.crm.projects, member);
+    registerProjectRoutes(app, deps.crm.projects, member, ownerOnly(member));
     registerEventRoutes(app, deps.crm.events, member);
     registerTeamRoutes(app, deps.crm.team, member, ownerOnly(member));
+  }
+  if (deps.profile) {
+    if (!deps.accounts) throw new Error('Profile routes need login: pass `accounts` as well.');
+    const member = createMemberGuard(deps.accounts);
+    registerStudioProfileRoutes(app, deps.profile, member, ownerOnly(member));
   }
 
   return app;

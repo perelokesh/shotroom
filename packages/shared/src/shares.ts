@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { publicStudioSchema } from './studio-profile';
 
 /** The most photos one share link may hold. A wedding is usually under 1,000 delivered photos. */
 export const SHARE_MAX_PHOTOS = 2000;
@@ -14,6 +15,8 @@ export const downloadQualitySchema = z.enum(DOWNLOAD_QUALITIES);
 export type DownloadQuality = z.infer<typeof downloadQualitySchema>;
 
 export const createShareRequestSchema = z.object({
+  /** The project the gallery belongs to. Every photo must be a photo of this project. */
+  projectId: z.uuid(),
   name: z.string().trim().min(1).max(120),
   imageIds: z.array(z.string().uuid()).min(1).max(SHARE_MAX_PHOTOS),
   /** Null: the link does not expire. */
@@ -28,16 +31,18 @@ export const SHARE_EXPIRY_CHOICES = [7, 30, 90] as const;
 
 /**
  * Changes to a link that is still on. `expiresInDays` counts from now; null: no end date. A field
- * left out stays as it is. Turning a link off is its own request and cannot be undone.
+ * left out stays as it is; sending only the link's own project changes nothing. Turning a link off
+ * is its own request and cannot be undone.
  */
-export const updateShareRequestSchema = z
-  .object({
-    expiresInDays: z.number().int().min(1).max(365).nullable().optional(),
-    downloads: z.array(downloadQualitySchema).max(3).optional(),
-  })
-  .refine((change) => change.expiresInDays !== undefined || change.downloads !== undefined, {
-    message: 'change the end date or the downloads',
-  });
+export const updateShareRequestSchema = z.object({
+  /**
+   * The link's project. Always sent; a different one files the link under that project, which
+   * every photo of the link must belong to.
+   */
+  projectId: z.uuid(),
+  expiresInDays: z.number().int().min(1).max(365).nullable().optional(),
+  downloads: z.array(downloadQualitySchema).max(3).optional(),
+});
 export type UpdateShareRequest = z.infer<typeof updateShareRequestSchema>;
 
 /** One share link, as the studio sees it. `token` is the last part of the client's address. */
@@ -45,6 +50,8 @@ export const shareSummarySchema = z.object({
   id: z.string(),
   token: z.string(),
   name: z.string(),
+  /** The project the gallery belongs to. */
+  project: z.object({ id: z.string(), name: z.string() }),
   photoCount: z.number().int().nonnegative(),
   downloads: z.array(downloadQualitySchema),
   createdAt: z.string(),
@@ -89,7 +96,10 @@ export type GalleryPhoto = z.infer<typeof galleryPhotoSchema>;
 
 export const galleryResponseSchema = z.object({
   name: z.string(),
+  /** The studio's display name. Kept beside `studio` for pages written before profiles. */
   studioName: z.string(),
+  /** The studio's name, tagline, logo and accent colour, as its galleries show them. */
+  studio: publicStudioSchema,
   expiresAt: z.string().nullable(),
   downloads: z.array(downloadQualitySchema),
   photos: z.array(galleryPhotoSchema),

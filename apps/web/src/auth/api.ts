@@ -89,7 +89,8 @@ export async function resetPassword(token: string, newPassword: string) {
   await post('/auth/reset-password', { token, newPassword });
 }
 
-export async function createStudio(name: string): Promise<CreateStudioResponse> {
-  const response = await post('/studio', { name });
+/** Makes the studio. Without a slug, the address is made from the name. */
+export async function createStudio(name: string, slug?: string): Promise<CreateStudioResponse> {
+  const response = await post('/studio', slug ? { name, slug } : { name });
   return createStudioResponseSchema.parse(await response.json());
 }

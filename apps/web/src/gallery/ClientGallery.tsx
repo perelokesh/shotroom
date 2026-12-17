@@ -6,6 +6,7 @@ import {
   QUALITY_LABELS,
   RequestError,
   clientDownload,
+  type GalleryKey,
   fetchGallery,
   formatDay,
   identify,
@@ -13,6 +14,7 @@ import {
   setLike,
   whenReady,
 } from '../shares/api';
+import { PoweredBy, StudioMark, accentStyle } from '../studio/StudioBrand';
 import { GALLERY_LAYOUT, masonryLayout } from './layout';
 import { rememberAskedForName, visitorId, wasAskedForName } from './visitor';
 
@@ -38,9 +40,14 @@ export function photoSources(photo: GalleryPhoto): string | undefined {
   return sources.length > 0 ? sources.join(', ') : undefined;
 }
 
-/** What a client sees at /s/:token: the studio's photos, large, with likes and downloads. No login. */
+/**
+ * What a client sees at /s/:token (or /g/:slug/s/:token): the studio's photos, large, with likes and
+ * downloads. No login. The page shows the studio, not the platform.
+ */
 export function ClientGallery() {
-  const { token = '' } = useParams();
+  const { token: rawToken = '', slug } = useParams();
+  // One object for the API calls, stable while the address stays the same.
+  const token = useMemo<GalleryKey>(() => ({ token: rawToken, slug }), [rawToken, slug]);
   const visitor = useMemo(() => visitorId(), []);
   const [state, setState] = useState<State>({ kind: 'loading' });
   const [open, setOpen] = useState<number | null>(null);
@@ -57,7 +64,7 @@ export function ClientGallery() {
     fetchGallery(token, visitor, controller.signal)
       .then((gallery) => {
         setState({ kind: 'ready', gallery });
-        document.title = `${gallery.name} · ${gallery.studioName}`;
+        document.title = `${gallery.name} · ${gallery.studio.displayName}`;
       })
       .catch((failure: unknown) => {
         if (controller.signal.aborted) return;
@@ -125,10 +132,14 @@ export function ClientGallery() {
   const { gallery } = state;
   const count = gallery.photos.length === 1 ? '1 photo' : `${gallery.photos.length} photos`;
   const liked = gallery.photos.filter((photo) => photo.liked).length;
+  const { studio } = gallery;
   return (
-    <main className="gallery-page">
+    <main className="gallery-page" style={accentStyle(studio.accentColor)}>
       <header className="gallery-head">
-        <p className="gallery-studio">{gallery.studioName}</p>
+        <div className="gallery-studio-row">
+          <StudioMark name={studio.displayName} logoUrl={studio.logoUrl} />
+          {studio.tagline && <p className="gallery-tagline">{studio.tagline}</p>}
+        </div>
         <h1>{gallery.name}</h1>
         <p className="gallery-meta">
           {count}
@@ -139,7 +150,7 @@ export function ClientGallery() {
       </header>
       {askingName && (
         <NameCard
-          studioName={gallery.studioName}
+          studioName={studio.displayName}
           onSave={async (details) => {
             const name = await identify(token, visitor, details);
             rememberAskedForName();
@@ -179,6 +190,7 @@ export function ClientGallery() {
           onClose={() => setOpen(null)}
         />
       )}
+      <PoweredBy />
     </main>
   );
 }
@@ -195,7 +207,7 @@ function PhotoGrid({
   onLike,
   onDownload,
 }: {
-  token: string;
+  token: GalleryKey;
   photos: GalleryPhoto[];
   downloads: readonly DownloadQuality[];
   onOpen: (index: number) => void;
@@ -295,7 +307,7 @@ function TileDownload({
   qualities,
   onDownload,
 }: {
-  token: string;
+  token: GalleryKey;
   photoId: string;
   qualities: readonly DownloadQuality[];
   onDownload: () => void;
@@ -405,7 +417,7 @@ function Lightbox({
   onLike,
   onClose,
 }: {
-  token: string;
+  token: GalleryKey;
   photos: GalleryPhoto[];
   index: number;
   downloads: GalleryResponse['downloads'];

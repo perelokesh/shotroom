@@ -42,12 +42,12 @@ try {
   const firstUrl = await storage.signPart(key, uploadId, 1, md5(part1));
   const preflight = await fetch(firstUrl, {
     method: 'OPTIONS',
-    headers: { Origin: env.WEB_ORIGIN, 'Access-Control-Request-Method': 'PUT' },
+    headers: { Origin: env.WEB_ORIGIN[0], 'Access-Control-Request-Method': 'PUT' },
   });
   const allowed = preflight.headers.get('access-control-allow-origin');
   step(
-    preflight.ok && allowed === env.WEB_ORIGIN,
-    `storage allows uploads from ${env.WEB_ORIGIN} (run "pnpm storage:setup" if not)`,
+    preflight.ok && allowed === env.WEB_ORIGIN[0],
+    `storage allows uploads from ${env.WEB_ORIGIN[0]} (run "pnpm storage:setup" if not)`,
   );
 
   const etags: string[] = [];

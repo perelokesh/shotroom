@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { makeProject, upload } from './helpers';
 
 const SAMPLE = fileURLToPath(new URL('./fixtures/e2e-sample.jpg', import.meta.url));
 
@@ -25,14 +26,17 @@ test('a studio shares a photo and sees which client liked it', async ({ page, br
 
   await page.getByLabel('Studio name').fill('E2E Studio');
   await page.getByRole('button', { name: 'Create studio' }).click();
+  await expect(page.getByRole('heading', { name: 'All photos' })).toBeVisible();
 
-  await page.locator('input[type=file]').first().setInputFiles(SAMPLE);
+  const projectId = await makeProject(page, 'E2E wedding');
+  await page.goto(`/projects/${projectId}/photos`);
+  await upload(page, SAMPLE, 'E2E wedding');
   // The worker makes the thumbnail; the tile then shows a picture.
   await expect(page.locator('.lib-tile img')).toHaveCount(1, { timeout: 60_000 });
 
   await page.getByRole('button', { name: 'Select', exact: true }).click();
   await page.getByRole('button', { name: 'Select e2e-sample.jpg' }).click();
-  await page.getByRole('button', { name: 'Share' }).click();
+  await page.getByRole('button', { name: 'Share', exact: true }).click();
   await page.getByLabel('Gallery name').fill('E2E wedding');
   await page.getByRole('button', { name: 'Make link' }).click();
   const galleryUrl = await page.getByLabel('Gallery address').inputValue();
@@ -73,8 +77,8 @@ test('a studio shares a photo and sees which client liked it', async ({ page, br
 
 const API_DIR = fileURLToPath(new URL('../../api/', import.meta.url));
 
-/** Signs up a new studio and uploads the sample photo, ready to share. */
-async function studioWithPhoto(page: Page) {
+/** Signs up a new studio and uploads the sample photo into a project, ready to share. */
+async function studioWithPhoto(page: Page): Promise<string> {
   await page.goto('/');
   await page.getByRole('button', { name: 'Create an account' }).click();
   await page.getByLabel('Your name').fill('E2E Photographer');
@@ -84,16 +88,20 @@ async function studioWithPhoto(page: Page) {
   await page.getByRole('button', { name: 'Create account' }).click();
   await page.getByLabel('Studio name').fill('E2E Studio');
   await page.getByRole('button', { name: 'Create studio' }).click();
-  await page.locator('input[type=file]').first().setInputFiles(SAMPLE);
+  await expect(page.getByRole('heading', { name: 'All photos' })).toBeVisible();
+  const projectId = await makeProject(page, 'E2E project');
+  await page.goto(`/projects/${projectId}/photos`);
+  await upload(page, SAMPLE, 'E2E project');
   await expect(page.locator('.lib-tile img')).toHaveCount(1, { timeout: 60_000 });
+  return projectId;
 }
 
-/** Shares the sample photo through the dialog and returns the gallery's address. */
-async function makeLink(page: Page, name: string): Promise<string> {
-  await page.getByRole('link', { name: 'Photos' }).click();
+/** Shares the sample photo from its project and returns the gallery's address. */
+async function makeLink(page: Page, projectId: string, name: string): Promise<string> {
+  await page.goto(`/projects/${projectId}/photos`);
   await page.getByRole('button', { name: 'Select', exact: true }).click();
   await page.getByRole('button', { name: 'Select e2e-sample.jpg' }).click();
-  await page.getByRole('button', { name: 'Share' }).click();
+  await page.getByRole('button', { name: 'Share', exact: true }).click();
   await page.getByLabel('Gallery name').fill(name);
   await page.getByRole('button', { name: 'Make link' }).click();
   const url = await page.getByLabel('Gallery address').inputValue();
@@ -124,10 +132,10 @@ test('a link that has ended, or was turned off, shows the client it is no longer
   page,
   browser,
 }) => {
-  await studioWithPhoto(page);
+  const projectId = await studioWithPhoto(page);
 
   // Ended: no studio can pick a date in the past, so the test moves the end date by the database clock.
-  const endedUrl = await makeLink(page, 'E2E ended');
+  const endedUrl = await makeLink(page, projectId, 'E2E ended');
   execFileSync(
     'pnpm',
     [
@@ -144,7 +152,7 @@ test('a link that has ended, or was turned off, shows the client it is no longer
   await expect(page.locator('.link-row', { hasText: 'E2E ended' })).toContainText('Ended');
 
   // Turned off from the Links page.
-  const offUrl = await makeLink(page, 'E2E turned off');
+  const offUrl = await makeLink(page, projectId, 'E2E turned off');
   await page.getByRole('link', { name: 'Links' }).click();
   const row = page.locator('.link-row', { hasText: 'E2E turned off' });
   await row.getByRole('button', { name: 'Turn off' }).click();
@@ -157,8 +165,8 @@ test('a link changed to web copies only hands out the web copy and nothing else'
   page,
   browser,
 }) => {
-  await studioWithPhoto(page);
-  const url = await makeLink(page, 'E2E web only');
+  const projectId = await studioWithPhoto(page);
+  const url = await makeLink(page, projectId, 'E2E web only');
 
   // The studio narrows the downloads after making the link.
   await page.getByRole('link', { name: 'Links' }).click();

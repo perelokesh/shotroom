@@ -1,5 +1,5 @@
-import type { Studio } from '@shotroom/shared';
-import type { AccountDeps } from './accounts';
+import { isReservedSlug } from '@shotroom/shared';
+import { slugify, type AccountDeps, type StudioRecord } from './accounts';
 
 /**
  * Login and studios for tests, without a database or Better Auth.
@@ -8,10 +8,19 @@ import type { AccountDeps } from './accounts';
  *   of Alice's studio. carol has no studio yet.
  */
 export function fakeAccounts() {
-  const studios = new Map<string, Studio>([
-    ['alice', { id: 'studio-alice', name: "Alice's studio", role: 'OWNER' }],
-    ['bob', { id: 'studio-bob', name: "Bob's studio", role: 'OWNER' }],
-    ['dave', { id: 'studio-alice', name: "Alice's studio", role: 'MEMBER' }],
+  const record = (id: string, name: string, slug: string, role: StudioRecord['role']) => ({
+    id,
+    name,
+    role,
+    slug,
+    displayName: name,
+    logoKey: null,
+    accentColor: null,
+  });
+  const studios = new Map<string, StudioRecord>([
+    ['alice', record('studio-alice', "Alice's studio", 'alice-studio', 'OWNER')],
+    ['bob', record('studio-bob', "Bob's studio", 'bob-studio', 'OWNER')],
+    ['dave', record('studio-alice', "Alice's studio", 'alice-studio', 'MEMBER')],
   ]);
   const authRequests: Request[] = [];
   const accounts: AccountDeps = {
@@ -34,9 +43,13 @@ export function fakeAccounts() {
     },
     studios: {
       findForUser: async (userId) => studios.get(userId) ?? null,
-      create: async (userId, name) => {
-        if (studios.has(userId)) return null;
-        const studio: Studio = { id: `studio-${userId}`, name, role: 'OWNER' };
+      create: async (userId, name, slug) => {
+        if (studios.has(userId)) return 'has-studio';
+        const chosen = slug ?? slugify(name);
+        if ([...studios.values()].some((studio) => studio.slug === chosen)) return 'slug-taken';
+        if (!slug && isReservedSlug(chosen))
+          throw new Error('the repo must not pick a reserved slug');
+        const studio = record(`studio-${userId}`, name, chosen, 'OWNER');
         studios.set(userId, studio);
         return studio;
       },

@@ -42,16 +42,26 @@ export interface ProcessedImage {
 }
 
 /** Everything the worker needs from the database. Kept small so tests can use an in-memory copy. */
+/** A photo as a job names it: by its studio and its id, always together. */
+export interface ImageRef {
+  companyId: string;
+  imageId: string;
+}
+
 export interface ProcessingRepo {
-  find(imageId: string): Promise<ImageToProcess | null>;
+  /** The photo with this id in this studio, or null. */
+  find(ref: ImageRef): Promise<ImageToProcess | null>;
   /** Saves the result of one photo in one step, and marks the photo as finished. */
   save(result: ProcessedImage): Promise<void>;
   /** Marks a photo as finished without copies, after the worker gave up on it. */
-  giveUp(imageId: string, problem: string): Promise<void>;
+  giveUp(ref: ImageRef, problem: string): Promise<void>;
   /** The oldest other photo of the studio (not deleted) whose original has this SHA-256. */
   findDuplicate(companyId: string, imageId: string, sha256: string): Promise<string | null>;
-  /** Uploaded photos nobody has processed, and that have waited at least this long. */
-  listWaiting(input: { olderThanSeconds: number; limit: number }): Promise<string[]>;
+  /**
+   * Uploaded photos nobody has processed, and that have waited at least this long, in every studio.
+   * Each comes with its studio, so the job queued for it carries the companyId.
+   */
+  listWaiting(input: { olderThanSeconds: number; limit: number }): Promise<ImageRef[]>;
 }
 
 /** Storage, as the worker uses it. */
@@ -79,8 +89,8 @@ export type ProcessOutcome = 'processed' | 'skipped';
  * is saved and `problem` says why there is no thumbnail. Anything else that goes wrong (storage down,
  * a stored file of the wrong size) throws, so the queue tries again.
  */
-export async function processImage(deps: ProcessDeps, imageId: string): Promise<ProcessOutcome> {
-  const image = await deps.repo.find(imageId);
+export async function processImage(deps: ProcessDeps, ref: ImageRef): Promise<ProcessOutcome> {
+  const image = await deps.repo.find(ref);
   if (!image || image.status !== 'UPLOADED' || image.processedAt) return 'skipped';
 
   const folder = await mkdtemp(join(deps.tempRoot ?? tmpdir(), 'shotroom-'));

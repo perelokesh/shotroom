@@ -5,20 +5,23 @@ import { createUploadResponseSchema, type CreateUploadResponse } from '@shotroom
  * interrupted by closing the page can continue: when the studio adds the same file again, the parts
  * already in storage are not sent twice.
  *
- * A file is recognised by its name, size and last-modified time. Plans are kept for less than a day,
- * because the worker gives up on unfinished uploads after 24 hours.
+ * A file is recognised by its name, size and last-modified time. A plan belongs to the project the
+ * file was being uploaded to: adding the file again to another project starts a new upload. Plans
+ * are kept for less than a day, because the worker gives up on unfinished uploads after 24 hours.
  */
-const KEY = 'shotroom.upload-plans.v1';
+const KEY = 'shotroom.upload-plans.v2';
 const KEEP_FOR_MS = 20 * 60 * 60 * 1000;
 
 interface Saved {
   plan: CreateUploadResponse;
+  projectId: string;
   savedAt: number;
 }
 
 export interface ResumeStore {
-  find(file: File): CreateUploadResponse | null;
-  remember(file: File, plan: CreateUploadResponse): void;
+  /** The plan of an unfinished upload of this file into this project, if there is one. */
+  find(file: File, projectId: string): CreateUploadResponse | null;
+  remember(file: File, projectId: string, plan: CreateUploadResponse): void;
   forget(file: File): void;
 }
 
@@ -45,10 +48,15 @@ export function createResumeStore(
         const plan = createUploadResponseSchema.safeParse(saved?.plan);
         if (
           plan.success &&
+          typeof saved.projectId === 'string' &&
           typeof saved.savedAt === 'number' &&
           now() - saved.savedAt < KEEP_FOR_MS
         ) {
-          fresh[fingerprint] = { plan: plan.data, savedAt: saved.savedAt };
+          fresh[fingerprint] = {
+            plan: plan.data,
+            projectId: saved.projectId,
+            savedAt: saved.savedAt,
+          };
         }
       }
       return fresh;
@@ -66,11 +74,12 @@ export function createResumeStore(
   }
 
   return {
-    find(file) {
-      return load()[fileFingerprint(file)]?.plan ?? null;
+    find(file, projectId) {
+      const saved = load()[fileFingerprint(file)];
+      return saved?.projectId === projectId ? saved.plan : null;
     },
-    remember(file, plan) {
-      save({ ...load(), [fileFingerprint(file)]: { plan, savedAt: now() } });
+    remember(file, projectId, plan) {
+      save({ ...load(), [fileFingerprint(file)]: { plan, projectId, savedAt: now() } });
     },
     forget(file) {
       const all = load();

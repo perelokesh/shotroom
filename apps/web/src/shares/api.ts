@@ -21,33 +21,23 @@ import {
   type UpdateShareRequest,
 } from '@shotroom/shared';
 import { visitorId } from '../gallery/visitor';
-import { SessionEndedError } from '../photos/api';
+import { request, requestJson } from '../api/http';
 
-/** An answer the server refused, with its words and status (404, 410…). */
-export class RequestError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message);
-  }
-}
+// Screens not yet on the shared helper (Stage 3) import these from here.
+export { RequestError, call } from '../api/http';
 
-async function call(path: string, init: RequestInit = {}, fetchApi: typeof fetch = fetch) {
-  const response = await fetchApi(`/api${path}`, {
-    ...init,
-    headers: init.body ? { 'content-type': 'application/json', ...init.headers } : init.headers,
-  });
-  if (response.status === 401 && !path.startsWith('/public/')) throw new SessionEndedError();
-  if (!response.ok) {
-    const body: unknown = await response.json().catch(() => null);
-    const message =
-      body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
-        ? body.error
-        : 'Something went wrong. Try again.';
-    throw new RequestError(message, response.status);
-  }
-  return response;
+/**
+ * Which gallery a client has open: its token, and the studio address it was opened under when that
+ * came from the path (/g/{slug}/s/{token}). A studio's own host ({slug}.<domain>) needs no slug: the
+ * API reads it from the Host header.
+ */
+export type GalleryKey = string | { token: string; slug?: string | null };
+
+/** The API path of one gallery: /public/shares/{token}, or /public/g/{slug}/shares/{token}. */
+export function galleryPath(key: GalleryKey): string {
+  const { token, slug } = typeof key === 'string' ? { token: key, slug: null } : key;
+  const base = slug ? `/public/g/${encodeURIComponent(slug)}` : '/public';
+  return `${base}/shares/${encodeURIComponent(token)}`;
 }
 
 /** The full address a client opens. */
@@ -56,19 +46,19 @@ export function shareUrl(token: string, origin = window.location.origin): string
 }
 
 export async function createShare(input: CreateShareRequest): Promise<ShareSummary> {
-  const response = await call('/shares', { method: 'POST', body: JSON.stringify(input) });
-  return createShareResponseSchema.parse(await response.json()).share;
+  return (await requestJson(createShareResponseSchema, '/shares', { method: 'POST', body: input }))
+    .share;
 }
 
 export async function listShares(signal?: AbortSignal): Promise<ShareSummary[]> {
-  const response = await call('/shares', { signal });
-  return shareListResponseSchema.parse(await response.json()).items;
+  return (await requestJson(shareListResponseSchema, '/shares', { signal })).items;
 }
 
 /** Changes when a link ends, or what its clients may download. */
 export async function updateShare(id: string, change: UpdateShareRequest): Promise<ShareSummary> {
-  const response = await call(`/shares/${id}`, { method: 'PATCH', body: JSON.stringify(change) });
-  return updateShareResponseSchema.parse(await response.json()).share;
+  return (
+    await requestJson(updateShareResponseSchema, `/shares/${id}`, { method: 'PATCH', body: change })
+  ).share;
 }
 
 /** The choices for how long a link works, as the select boxes show them. */
@@ -83,47 +73,51 @@ export function expiryDays(value: string): number | null {
 }
 
 export async function revokeShare(id: string): Promise<void> {
-  await call(`/shares/${id}/revoke`, { method: 'POST' });
+  await request(`/shares/${id}/revoke`, { method: 'POST' });
 }
 
 export async function fetchGallery(
-  token: string,
+  token: GalleryKey,
   visitor: string,
   signal?: AbortSignal,
 ): Promise<GalleryResponse> {
-  const response = await call(`/public/shares/${encodeURIComponent(token)}`, {
+  return requestJson(galleryResponseSchema, galleryPath(token), {
     signal,
     headers: { [VISITOR_HEADER]: visitor },
   });
-  return galleryResponseSchema.parse(await response.json());
 }
 
 /** Puts or takes away this visitor's heart on one photo. */
 export async function setLike(
-  token: string,
+  token: GalleryKey,
   imageId: string,
   visitor: string,
   liked: boolean,
 ): Promise<boolean> {
-  const response = await call(
-    `/public/shares/${encodeURIComponent(token)}/photos/${imageId}/like`,
-    { method: 'POST', body: JSON.stringify({ liked }), headers: { [VISITOR_HEADER]: visitor } },
+  const answer = await requestJson(
+    likeResponseSchema,
+    `${galleryPath(token)}/photos/${imageId}/like`,
+    {
+      method: 'POST',
+      body: { liked },
+      headers: { [VISITOR_HEADER]: visitor },
+    },
   );
-  return likeResponseSchema.parse(await response.json()).liked;
+  return answer.liked;
 }
 
 /** Tells the studio who this visitor is. */
 export async function identify(
-  token: string,
+  token: GalleryKey,
   visitor: string,
   details: IdentifyRequest,
 ): Promise<string> {
-  const response = await call(`/public/shares/${encodeURIComponent(token)}/visitor`, {
+  const answer = await requestJson(identifyResponseSchema, `${galleryPath(token)}/visitor`, {
     method: 'POST',
-    body: JSON.stringify(details),
+    body: details,
     headers: { [VISITOR_HEADER]: visitor },
   });
-  return identifyResponseSchema.parse(await response.json()).name;
+  return answer.name;
 }
 
 /** Who liked and downloaded what through one link. */
@@ -131,40 +125,35 @@ export async function fetchActivity(
   shareId: string,
   signal?: AbortSignal,
 ): Promise<ShareVisitor[]> {
-  const response = await call(`/shares/${shareId}/activity`, { signal });
-  return shareActivityResponseSchema.parse(await response.json()).visitors;
+  return (await requestJson(shareActivityResponseSchema, `/shares/${shareId}/activity`, { signal }))
+    .visitors;
 }
 
 export async function fetchClients(signal?: AbortSignal): Promise<ClientSummary[]> {
-  const response = await call('/clients', { signal });
-  return clientListResponseSchema.parse(await response.json()).clients;
+  return (await requestJson(clientListResponseSchema, '/clients', { signal })).clients;
 }
 
 /** Asks once for a file. A copy that does not exist yet answers PREPARING. */
 export type AskForDownload = (quality: DownloadQuality) => Promise<DownloadResponse>;
 
 export function studioDownload(imageId: string, fetchApi?: typeof fetch): AskForDownload {
-  return async (quality) =>
-    downloadResponseSchema.parse(
-      await (await call(`/images/${imageId}/download?quality=${quality}`, {}, fetchApi)).json(),
-    );
+  return (quality) =>
+    requestJson(downloadResponseSchema, `/images/${imageId}/download?quality=${quality}`, {
+      fetchApi,
+    });
 }
 
 export function clientDownload(
-  token: string,
+  token: GalleryKey,
   imageId: string,
   fetchApi?: typeof fetch,
 ): AskForDownload {
-  return async (quality) =>
-    downloadResponseSchema.parse(
-      await (
-        await call(
-          `/public/shares/${encodeURIComponent(token)}/photos/${imageId}/download?quality=${quality}`,
-          // The visitor id lets the studio see who downloaded what, once the client gave a name.
-          { headers: { [VISITOR_HEADER]: visitorId() } },
-          fetchApi,
-        )
-      ).json(),
+  return (quality) =>
+    requestJson(
+      downloadResponseSchema,
+      `${galleryPath(token)}/photos/${imageId}/download?quality=${quality}`,
+      // The visitor id lets the studio see who downloaded what, once the client gave a name.
+      { headers: { [VISITOR_HEADER]: visitorId() }, fetchApi },
     );
 }
 

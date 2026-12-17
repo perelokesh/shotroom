@@ -13,7 +13,7 @@ function setup(expired: ExpiredPhoto[], failingKey?: string) {
         asked.push(deletedBefore);
         return expired;
       },
-      remove: async (imageId: string) => {
+      remove: async ({ imageId }: { companyId: string; imageId: string }) => {
         steps.push(`remove ${imageId}`);
         return true;
       },
@@ -30,7 +30,7 @@ function setup(expired: ExpiredPhoto[], failingKey?: string) {
 describe('purgeDeletedPhotos', () => {
   it('removes the files, then the rows, of photos deleted more than 30 days ago', async () => {
     const { deps, steps, asked } = setup([
-      { imageId: 'a', storageKeys: ['a/original.cr3', 'a/preview.jpg'] },
+      { companyId: 'co', imageId: 'a', storageKeys: ['a/original.cr3', 'a/preview.jpg'] },
     ]);
     expect(await purgeDeletedPhotos(deps)).toBe(1);
     expect(steps).toEqual(['file a/original.cr3', 'file a/preview.jpg', 'remove a']);
@@ -40,8 +40,8 @@ describe('purgeDeletedPhotos', () => {
   it('keeps the rows when a file cannot be removed, and goes on with the next photo', async () => {
     const { deps, steps } = setup(
       [
-        { imageId: 'a', storageKeys: ['a/original.jpg'] },
-        { imageId: 'b', storageKeys: ['b/original.jpg'] },
+        { companyId: 'co', imageId: 'a', storageKeys: ['a/original.jpg'] },
+        { companyId: 'co', imageId: 'b', storageKeys: ['b/original.jpg'] },
       ],
       'a/original.jpg',
     );

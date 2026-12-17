@@ -12,19 +12,20 @@ export const ABANDONED_PROBLEM =
   'This upload was not finished, so the file was not stored. Upload it again.';
 
 export interface AbandonedUpload {
+  companyId: string;
   imageId: string;
   storageKey: string;
   uploadId: string;
 }
 
 export interface AbandonedUploadsRepo {
-  /** Uploads still in progress that were started at least this long ago, oldest first. */
+  /** Uploads still in progress that were started at least this long ago, in every studio, oldest first. */
   listAbandoned(input: { olderThanSeconds: number; limit: number }): Promise<AbandonedUpload[]>;
   /**
    * Marks one upload as failed and forgets its storage upload id, but only if it is still
    * uploading. Returns false when it finished (or was cancelled) in the meantime.
    */
-  markAbandoned(imageId: string, problem: string): Promise<boolean>;
+  markAbandoned(upload: { companyId: string; imageId: string }, problem: string): Promise<boolean>;
 }
 
 export interface AbandonedUploadsDeps {
@@ -51,10 +52,13 @@ export async function releaseAbandonedUploads(
   });
   let released = 0;
   for (const upload of uploads) {
-    if (!(await deps.repo.markAbandoned(upload.imageId, ABANDONED_PROBLEM))) continue;
+    if (!(await deps.repo.markAbandoned(upload, ABANDONED_PROBLEM))) continue;
     released++;
     await deps.abort(upload.storageKey, upload.uploadId).catch((error: unknown) => {
-      deps.log.error('could not abort an abandoned upload', error, { imageId: upload.imageId });
+      deps.log.error('could not abort an abandoned upload', error, {
+        companyId: upload.companyId,
+        imageId: upload.imageId,
+      });
     });
   }
   return released;

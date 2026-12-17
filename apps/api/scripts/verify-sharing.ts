@@ -17,7 +17,7 @@ import {
 } from '@shotroom/shared';
 import sharp from 'sharp';
 import { createTestPhotoMaker } from './make-test-photos';
-import { signUpWithStudio, type Client } from './signed-in-client';
+import { makeProject, signUpWithStudio, type Client } from './signed-in-client';
 import { uploadSmallFile, waitForWorker } from './upload-small';
 
 const env = loadEnv();
@@ -34,17 +34,22 @@ const publicCall = (path: string) => fetch(`${api}/public/shares/${path}`);
 
 async function makeLink(
   client: Client,
+  projectId: string,
   imageIds: string[],
   downloads = ['ORIGINAL', 'JPEG_COPY', 'WEB_COPY'],
 ) {
   const response = await client.call('/shares', {
     method: 'POST',
-    body: JSON.stringify({ name: 'Verify gallery', imageIds, expiresInDays: 30, downloads }),
+    body: JSON.stringify({
+      projectId,
+      name: 'Verify gallery',
+      imageIds,
+      expiresInDays: 30,
+      downloads,
+    }),
   });
-  return {
-    status: response.status,
-    share: ((await response.json()) as { share: ShareSummary }).share,
-  };
+  const body = (await response.json()) as { share: ShareSummary; imageId?: string };
+  return { status: response.status, share: body.share, refusedId: body.imageId };
 }
 
 /** Asks for a download until it is ready, then fetches the file. */
@@ -73,28 +78,84 @@ const folder = await mkdtemp(join(tmpdir(), 'shotroom-verify-sharing-'));
 const maker = createTestPhotoMaker();
 
 try {
-  const me = await signUpWithStudio(api, env.WEB_ORIGIN, 'verify-sharing');
-  const other = await signUpWithStudio(api, env.WEB_ORIGIN, 'verify-sharing-other');
+  const me = await signUpWithStudio(api, env.WEB_ORIGIN[0], 'verify-sharing');
+  const other = await signUpWithStudio(api, env.WEB_ORIGIN[0], 'verify-sharing-other');
 
   const jpegPath = join(folder, 'IMG_0412.jpg');
   const rawPath = join(folder, 'DSC_0001.dng');
   await maker.jpeg(jpegPath);
   await maker.rawWithPreview(rawPath);
-  const jpeg = await uploadSmallFile(me, jpegPath);
-  const raw = await uploadSmallFile(me, rawPath);
-  const later = await uploadSmallFile(me, jpegPath);
-  const theirs = await uploadSmallFile(other, jpegPath);
-  for (const id of [jpeg, raw, later]) await waitForWorker(me, id);
+  const wedding = await makeProject(me, 'Priya & Arjun');
+  const newborn = await makeProject(me, 'Newborn');
+  const theirProject = await makeProject(other, 'Their wedding');
+  const jpeg = await uploadSmallFile(me, jpegPath, wedding);
+  const raw = await uploadSmallFile(me, rawPath, wedding);
+  const later = await uploadSmallFile(me, jpegPath, wedding);
+  const elsewhere = await uploadSmallFile(me, jpegPath, newborn);
+  const theirs = await uploadSmallFile(other, jpegPath, theirProject);
+  for (const id of [jpeg, raw, later, elsewhere]) await waitForWorker(me, id);
   await waitForWorker(other, theirs);
 
-  // Making a link
-  const { status, share } = await makeLink(me, [jpeg, raw, later, theirs]);
+  // Photos belong to projects
+  const listOf = async (projectId: string) =>
+    (
+      (await (await me.call(`/images?projectId=${projectId}`)).json()) as {
+        items: { id: string; project: { name: string } }[];
+      }
+    ).items;
+  const weddingPhotos = await listOf(wedding);
   check(
-    status === 201 && share.photoCount === 3,
-    "a link holds the studio's 3 photos, not another studio's",
+    weddingPhotos
+      .map((photo) => photo.id)
+      .sort()
+      .join() === [jpeg, raw, later].sort().join() &&
+      weddingPhotos.every((photo) => photo.project.name === 'Priya & Arjun'),
+    "the library filtered by project lists only that project's photos, with its name",
   );
-  const stranger = await makeLink(other, [jpeg]);
-  check(stranger.status === 400, "another studio cannot put this studio's photo in its own link");
+  check(
+    (await listOf(newborn)).map((photo) => photo.id).join() === elsewhere,
+    'the other project lists only its own photo',
+  );
+
+  // Making a link
+  const mixed = await makeLink(me, wedding, [jpeg, elsewhere, raw]);
+  check(
+    mixed.status === 422 && mixed.refusedId === elsewhere,
+    "a link refuses another project's photo (422) and names it",
+  );
+  const foreign = await makeLink(me, wedding, [jpeg, theirs]);
+  check(
+    foreign.status === 422 && foreign.refusedId === theirs,
+    "a link refuses another studio's photo (422) and names it",
+  );
+  const noProject = await makeLink(me, theirProject, [jpeg]);
+  check(noProject.status === 404, "a link cannot be made in another studio's project (404)");
+  const { status, share } = await makeLink(me, wedding, [jpeg, raw, later]);
+  check(
+    status === 201 && share.photoCount === 3 && share.project.id === wedding,
+    "a link holds the project's 3 photos and names its project",
+  );
+  const stranger = await makeLink(other, theirProject, [jpeg]);
+  check(stranger.status === 422, "another studio cannot put this studio's photo in its own link");
+
+  // A shared photo stays in its project while the link is on
+  const move = await me.call('/images/move', {
+    method: 'POST',
+    body: JSON.stringify({ imageIds: [jpeg], projectId: newborn }),
+  });
+  const moveBody = (await move.json()) as { links?: string[] };
+  check(
+    move.status === 409 && moveBody.links?.join() === 'Verify gallery',
+    'a photo in a link of its project cannot move to another project (409, names the link)',
+  );
+  const movedBack = await me.call('/images/move', {
+    method: 'POST',
+    body: JSON.stringify({ imageIds: [elsewhere], projectId: wedding }),
+  });
+  check(
+    movedBack.status === 200 && (await listOf(newborn)).length === 0,
+    'a photo in no link moves to another project',
+  );
   const mine = (await (await me.call('/shares')).json()) as { items: ShareSummary[] };
   const theirsList = (await (await other.call('/shares')).json()) as { items: ShareSummary[] };
   check(
@@ -218,7 +279,7 @@ try {
     'the second download of a copy is immediate',
   );
 
-  const viewOnly = await makeLink(me, [jpeg], []);
+  const viewOnly = await makeLink(me, wedding, [jpeg], []);
   const refused = await publicCall(
     `${viewOnly.share.token}/photos/${jpeg}/download?quality=ORIGINAL`,
   );
@@ -239,7 +300,7 @@ try {
   );
 
   console.log(
-    `\nOpen the view-only gallery as a client would:\n  ${env.WEB_ORIGIN}/s/${viewOnly.share.token}`,
+    `\nOpen the view-only gallery as a client would:\n  ${env.WEB_ORIGIN[0]}/s/${viewOnly.share.token}`,
   );
 } catch (error) {
   console.error(error);

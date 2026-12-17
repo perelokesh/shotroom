@@ -1,8 +1,9 @@
 import { useId, useState } from 'react';
 
 /**
- * Shown while photos are being selected: how many, select all, tag, share, delete, done. In Recently
- * deleted, the only action is Restore.
+ * Shown while photos are being selected: how many, select all, tag, move, share, delete, done. In
+ * Recently deleted, the only action is Restore. Share is left out when there is no `onShare` (a link
+ * belongs to one project, so it needs one).
  */
 export function SelectionBar({
   count,
@@ -13,6 +14,7 @@ export function SelectionBar({
   onDelete,
   onRestore,
   onShare,
+  onMove,
   onDone,
   tags = [],
   activeTag = null,
@@ -26,7 +28,8 @@ export function SelectionBar({
   onClear: () => void;
   onDelete: () => Promise<void>;
   onRestore: () => Promise<void>;
-  onShare: () => void;
+  onShare?: () => void;
+  onMove?: () => void;
   onDone: () => void;
   /** The studio's tags, offered while typing. */
   tags?: string[];
@@ -154,9 +157,16 @@ export function SelectionBar({
               Tag
             </button>
           )}
-          <button disabled={count === 0} onClick={onShare}>
-            Share
-          </button>
+          {onMove && (
+            <button className="quiet" disabled={count === 0} onClick={onMove}>
+              Move
+            </button>
+          )}
+          {onShare && (
+            <button disabled={count === 0} onClick={onShare}>
+              Share
+            </button>
+          )}
           <button className="danger" disabled={count === 0} onClick={() => setConfirming(true)}>
             Delete
           </button>

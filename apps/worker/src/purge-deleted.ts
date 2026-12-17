@@ -6,19 +6,20 @@ import { DELETED_KEPT_DAYS } from '@shotroom/shared';
  */
 
 export interface ExpiredPhoto {
+  companyId: string;
   imageId: string;
   /** Every stored file of the photo. */
   storageKeys: string[];
 }
 
 export interface PurgeRepo {
-  /** Photos deleted before this moment, oldest first. */
+  /** Photos deleted before this moment, in every studio, oldest first. */
   listExpired(input: { deletedBefore: Date; limit: number }): Promise<ExpiredPhoto[]>;
   /**
    * Removes the photo's rows (and its place in links and likes), but only if it is still deleted
    * and was deleted before this moment. Returns false otherwise.
    */
-  remove(imageId: string, deletedBefore: Date): Promise<boolean>;
+  remove(photo: { companyId: string; imageId: string }, deletedBefore: Date): Promise<boolean>;
 }
 
 export interface PurgeDeps {
@@ -37,9 +38,12 @@ export async function purgeDeletedPhotos(deps: PurgeDeps, limit = 50): Promise<n
     try {
       // Files first: if this stops halfway, the rows are still there and the next run finishes it.
       for (const key of photo.storageKeys) await deps.deleteFile(key);
-      if (await deps.repo.remove(photo.imageId, deletedBefore)) purged++;
+      if (await deps.repo.remove(photo, deletedBefore)) purged++;
     } catch (error) {
-      deps.log.error('could not remove a deleted photo', error, { imageId: photo.imageId });
+      deps.log.error('could not remove a deleted photo', error, {
+        companyId: photo.companyId,
+        imageId: photo.imageId,
+      });
     }
   }
   return purged;

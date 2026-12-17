@@ -7,6 +7,7 @@ import {
   type CreateUploadResponse,
   type UploadedPart,
 } from '@shotroom/shared';
+import { request, requestJson } from '../api/http';
 
 /**
  * Sends one slice of a file to a signed address, with its MD5 as Content-MD5, and returns the ETag
@@ -36,30 +37,6 @@ export interface UploadHooks {
   wait?: (ms: number) => Promise<void>;
 }
 
-const API = '/api';
-
-/** The API refused a step of the upload. `status` tells a stale plan (404, 409) from other trouble. */
-export class UploadRequestError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message);
-  }
-}
-
-async function readJson(response: Response): Promise<unknown> {
-  const body: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    const message =
-      body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
-        ? body.error
-        : `The server answered ${response.status}.`;
-    throw new UploadRequestError(message, response.status);
-  }
-  return body;
-}
-
 /**
  * The MD5 of a slice, in base64, as storage expects it in Content-MD5. Storage checks every part
  * against it, so a part damaged on the way is refused instead of stored.
@@ -75,20 +52,20 @@ export async function md5Of(blob: Blob): Promise<string> {
  */
 export async function createUpload(
   file: File,
+  projectId: string,
   fetchApi: typeof fetch = fetch,
 ): Promise<CreateUploadResponse> {
   const firstPartMd5 = file.size <= UPLOAD_PART_SIZE ? await md5Of(file) : undefined;
-  const response = await fetchApi(`${API}/uploads`, {
+  return requestJson(createUploadResponseSchema, '/uploads', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ filename: file.name, bytes: file.size, firstPartMd5 }),
+    body: { projectId, filename: file.name, bytes: file.size, firstPartMd5 },
+    fetchApi,
   });
-  return createUploadResponseSchema.parse(await readJson(response));
 }
 
 /** Cancels an upload and frees the space it used. */
 export async function cancelUpload(imageId: string, fetchApi: typeof fetch = fetch): Promise<void> {
-  await fetchApi(`${API}/uploads/${imageId}`, { method: 'DELETE' }).catch(() => {});
+  await request(`/uploads/${imageId}`, { method: 'DELETE', fetchApi }).catch(() => {});
 }
 
 /**
@@ -113,9 +90,10 @@ export async function sendFile(
   let firstPartUrl = plan.firstPartUrl;
   const existing = firstPartUrl
     ? { parts: [] }
-    : listPartsResponseSchema.parse(
-        await readJson(await fetchApi(`${API}/uploads/${plan.imageId}/parts`, { signal })),
-      );
+    : await requestJson(listPartsResponseSchema, `/uploads/${plan.imageId}/parts`, {
+        signal,
+        fetchApi,
+      });
   const done = new Map<number, string>(existing.parts.map((part) => [part.partNumber, part.etag]));
 
   const sizeOfPart = (partNumber: number) =>
@@ -141,13 +119,12 @@ export async function sendFile(
         firstPartUrl = undefined;
         const url =
           given ??
-          signPartResponseSchema.parse(
-            await readJson(
-              await fetchApi(
-                `${API}/uploads/${plan.imageId}/parts/${partNumber}/url?md5=${encodeURIComponent(md5)}`,
-                { signal },
-              ),
-            ),
+          (
+            await requestJson(
+              signPartResponseSchema,
+              `/uploads/${plan.imageId}/parts/${partNumber}/url?md5=${encodeURIComponent(md5)}`,
+              { signal, fetchApi },
+            )
           ).url;
         const etag = await putPart(
           url,
@@ -188,14 +165,12 @@ export async function sendFile(
   const parts: UploadedPart[] = [...done.entries()]
     .sort(([a], [b]) => a - b)
     .map(([partNumber, etag]) => ({ partNumber, etag }));
-  await readJson(
-    await fetchApi(`${API}/uploads/${plan.imageId}/complete`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ parts }),
-      signal,
-    }),
-  );
+  await request(`/uploads/${plan.imageId}/complete`, {
+    method: 'POST',
+    body: { parts },
+    signal,
+    fetchApi,
+  });
 }
 
 /** Sends a slice with XMLHttpRequest so the browser can tell us how far it got. */
