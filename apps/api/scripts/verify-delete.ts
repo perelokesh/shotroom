@@ -9,7 +9,7 @@ import { loadEnv } from '@shotroom/config';
 import { createPrismaClient } from '@shotroom/db';
 import type { ImageSummary } from '@shotroom/shared';
 import { createTestPhotoMaker } from './make-test-photos';
-import { signUpWithStudio, type Client } from './signed-in-client';
+import { makeProject, signUpWithStudio, type Client } from './signed-in-client';
 import { uploadSmallFile } from './upload-small';
 
 const env = loadEnv();
@@ -32,17 +32,20 @@ function remove(client: Client, imageIds: unknown) {
 
 const folder = await mkdtemp(join(tmpdir(), 'shotroom-verify-delete-'));
 const maker = createTestPhotoMaker();
-const prisma = createPrismaClient(env.DATABASE_URL);
+const prisma = createPrismaClient(env.DATABASE_URL).$unscoped(
+  'verify script: inspects rows of the studios it made, from outside the API',
+);
 
 try {
-  const me = await signUpWithStudio(api, env.WEB_ORIGIN, 'verify-delete');
-  const other = await signUpWithStudio(api, env.WEB_ORIGIN, 'verify-delete-other');
+  const me = await signUpWithStudio(api, env.WEB_ORIGIN[0], 'verify-delete');
+  const projectId = await makeProject(me);
+  const other = await signUpWithStudio(api, env.WEB_ORIGIN[0], 'verify-delete-other');
 
   const path = join(folder, 'keep-or-delete.jpg');
   await maker.jpeg(path);
-  const first = await uploadSmallFile(me, path);
-  const second = await uploadSmallFile(me, path);
-  const third = await uploadSmallFile(me, path);
+  const first = await uploadSmallFile(me, path, projectId);
+  const second = await uploadSmallFile(me, path, projectId);
+  const third = await uploadSmallFile(me, path, projectId);
 
   const stranger = await remove(other, [first]);
   check(
@@ -107,7 +110,7 @@ try {
 
   const anonymous = await fetch(`${api}/images/delete`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', origin: env.WEB_ORIGIN },
+    headers: { 'content-type': 'application/json', origin: env.WEB_ORIGIN[0] },
     body: JSON.stringify({ imageIds: [third] }),
   });
   check(anonymous.status === 401, 'deleting without a login is refused (401)');

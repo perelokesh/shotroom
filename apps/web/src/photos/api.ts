@@ -1,7 +1,9 @@
 import {
   DELETE_IMAGES_MAX,
   IMAGE_LOOKUP_MAX,
+  MOVE_IMAGES_MAX,
   deleteImagesResponseSchema,
+  moveImagesResponseSchema,
   imageListResponseSchema,
   restoreImagesResponseSchema,
   tagImagesResponseSchema,
@@ -10,14 +12,11 @@ import {
   type TagListResponse,
   type LibraryView,
 } from '@shotroom/shared';
+import { requestJson } from '../api/http';
 import { inChunks } from './photos';
 
-/** The login ended while the page was open. */
-export class SessionEndedError extends Error {
-  constructor() {
-    super('Your sign-in has ended.');
-  }
-}
+// Screens not yet on the shared helper (Stage 3) import the error from here.
+export { SessionEndedError } from '../api/http';
 
 /** Removes photos from the library, in steps of 500. Returns how many were deleted. */
 export async function deletePhotos(
@@ -26,27 +25,16 @@ export async function deletePhotos(
 ): Promise<number> {
   let deleted = 0;
   for (const chunk of inChunks(imageIds, DELETE_IMAGES_MAX)) {
-    const response = await fetchApi('/api/images/delete', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ imageIds: chunk }),
-    });
-    deleted += deleteImagesResponseSchema.parse(
-      await readJson(response, 'The photos could not be deleted. Try again.'),
+    deleted += (
+      await requestJson(deleteImagesResponseSchema, '/images/delete', {
+        method: 'POST',
+        body: { imageIds: chunk },
+        fetchApi,
+        fallback: 'The photos could not be deleted. Try again.',
+      })
     ).deleted;
   }
   return deleted;
-}
-
-async function readJson(response: Response, fallback: string): Promise<unknown> {
-  if (response.status === 401) throw new SessionEndedError();
-  const body: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    throw new Error(
-      body && typeof body === 'object' && 'error' in body ? String(body.error) : fallback,
-    );
-  }
-  return body;
 }
 
 /** One page of the library for a filter. `cursor` is the page's start, from the page before. */
@@ -56,12 +44,17 @@ export async function fetchLibrary(
   signal?: AbortSignal,
   fetchApi: typeof fetch = fetch,
   tag: string | null = null,
+  projectId: string | null = null,
 ): Promise<ImageListResponse> {
   const query = new URLSearchParams({ view });
   if (cursor) query.set('cursor', cursor);
   if (tag) query.set('tag', tag);
-  const response = await fetchApi(`/api/images?${query}`, { signal });
-  return imageListResponseSchema.parse(await readJson(response, 'Could not load photos.'));
+  if (projectId) query.set('projectId', projectId);
+  return requestJson(imageListResponseSchema, `/images?${query}`, {
+    signal,
+    fetchApi,
+    fallback: 'Could not load photos.',
+  });
 }
 
 /** The latest state of a few photos (the ones the worker is still preparing). */
@@ -71,8 +64,34 @@ export async function lookupPhotos(
   fetchApi: typeof fetch = fetch,
 ): Promise<ImageListResponse> {
   const ids = imageIds.slice(0, IMAGE_LOOKUP_MAX).join(',');
-  const response = await fetchApi(`/api/images?ids=${ids}`, { signal });
-  return imageListResponseSchema.parse(await readJson(response, 'Could not load photos.'));
+  return requestJson(imageListResponseSchema, `/images?ids=${ids}`, {
+    signal,
+    fetchApi,
+    fallback: 'Could not load photos.',
+  });
+}
+
+/**
+ * Moves photos to another project, in steps of 500. A photo in a live share link of its project
+ * cannot move: the error then names the links. Returns how many moved.
+ */
+export async function movePhotos(
+  imageIds: readonly string[],
+  projectId: string,
+  fetchApi: typeof fetch = fetch,
+): Promise<number> {
+  let moved = 0;
+  for (const chunk of inChunks(imageIds, MOVE_IMAGES_MAX)) {
+    moved += (
+      await requestJson(moveImagesResponseSchema, '/images/move', {
+        method: 'POST',
+        body: { imageIds: chunk, projectId },
+        fetchApi,
+        fallback: 'The photos could not be moved. Try again.',
+      })
+    ).moved;
+  }
+  return moved;
 }
 
 /** Brings deleted photos back into the library. Returns how many came back. */
@@ -82,13 +101,13 @@ export async function restorePhotos(
 ): Promise<number> {
   let restored = 0;
   for (const chunk of inChunks(imageIds, DELETE_IMAGES_MAX)) {
-    const response = await fetchApi('/api/images/restore', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ imageIds: chunk }),
-    });
-    restored += restoreImagesResponseSchema.parse(
-      await readJson(response, 'The photos could not be restored. Try again.'),
+    restored += (
+      await requestJson(restoreImagesResponseSchema, '/images/restore', {
+        method: 'POST',
+        body: { imageIds: chunk },
+        fetchApi,
+        fallback: 'The photos could not be restored. Try again.',
+      })
     ).restored;
   }
   return restored;
@@ -96,8 +115,12 @@ export async function restorePhotos(
 
 /** The studio's tags, with how many photos carry each. */
 export async function fetchTags(fetchApi: typeof fetch = fetch): Promise<TagListResponse['tags']> {
-  const response = await fetchApi('/api/tags');
-  return tagListResponseSchema.parse(await readJson(response, 'Could not load tags.')).tags;
+  return (
+    await requestJson(tagListResponseSchema, '/tags', {
+      fetchApi,
+      fallback: 'Could not load tags.',
+    })
+  ).tags;
 }
 
 /** Puts a tag on photos (`untag`: takes it off), in steps of 500. Returns how many changed. */
@@ -109,13 +132,13 @@ export async function changeTag(
 ): Promise<number> {
   let changed = 0;
   for (const chunk of inChunks(imageIds, DELETE_IMAGES_MAX)) {
-    const response = await fetchApi(`/api/images/${action}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ imageIds: chunk, name }),
-    });
-    changed += tagImagesResponseSchema.parse(
-      await readJson(response, 'The tag could not be saved. Try again.'),
+    changed += (
+      await requestJson(tagImagesResponseSchema, `/images/${action}`, {
+        method: 'POST',
+        body: { imageIds: chunk, name },
+        fetchApi,
+        fallback: 'The tag could not be saved. Try again.',
+      })
     ).changed;
   }
   return changed;

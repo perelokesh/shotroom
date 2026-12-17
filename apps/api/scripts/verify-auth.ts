@@ -2,11 +2,11 @@
 // nobody can reach photos without logging in, and one studio can never see another studio's uploads.
 // Each run leaves a few throwaway test users and studios in your local database.
 import { loadEnv } from '@shotroom/config';
-import { signUp, signUpWithStudio } from './signed-in-client';
+import { makeProject, signUp, signUpWithStudio } from './signed-in-client';
 
 const env = loadEnv();
 const api = `http://localhost:${env.API_PORT}`;
-const origin = env.WEB_ORIGIN;
+const origin = env.WEB_ORIGIN[0];
 let failed = false;
 
 function check(ok: boolean, message: string) {
@@ -72,7 +72,11 @@ try {
 
   // 4. Two studios cannot see each other
   const ben = await signUpWithStudio(api, origin, 'ben');
-  const start = await ana.call('/uploads', post({ filename: 'ana-private.jpg', bytes: 1000 }));
+  const anasProject = await makeProject(ana);
+  const start = await ana.call(
+    '/uploads',
+    post({ projectId: anasProject, filename: 'ana-private.jpg', bytes: 1000 }),
+  );
   const plan = (await start.json()) as { imageId: string };
   check(start.status === 200 && typeof plan.imageId === 'string', 'ana starts an upload');
   const id = plan.imageId;

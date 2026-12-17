@@ -1,13 +1,18 @@
 // Events: the parts of a project, each on its own day (the haldi, the ceremony, the reception), and
-// who shoots them. Photos can be put under an event. Any member of the studio can change them.
+// who shoots them. Photos move between projects and are put under an event of their project here.
+// Any member of the studio can change them.
 import type { Db, Prisma } from '@shotroom/db';
 import {
+  MOVE_IMAGES_MAX,
   createEventRequestSchema,
+  moveImagesRequestSchema,
   updateEventRequestSchema,
   updateImageRequestSchema,
   type CreateEventRequest,
   type EventEdit,
   type EventResponse,
+  type MoveImagesRequest,
+  type MoveImagesResponse,
   type NewEvent,
   type ProjectEvent,
   type UpdateEventRequest,
@@ -28,10 +33,21 @@ export type EventChange =
   /** A photographer is not on this studio's team, or was taken off it. */
   | { kind: 'unknown-photographer' };
 
-export type ImageEventChange =
-  | { kind: 'saved'; image: { id: string; eventId: string | null } }
-  | { kind: 'missing-image' }
-  | { kind: 'missing-event' };
+/** Where photos should go: another project, an event, or both. */
+export interface ImagePlace {
+  projectId?: string;
+  /** Null takes the photos out of their event. Left out: moving clears it, otherwise unchanged. */
+  eventId?: string | null;
+}
+
+export type ImagePlaceChange =
+  | { kind: 'saved'; images: { id: string; projectId: string; eventId: string | null }[] }
+  | { kind: 'missing-project' }
+  | { kind: 'missing-event' }
+  /** The event is not one of the project the photos are (or will be) in. */
+  | { kind: 'event-elsewhere' }
+  /** Some photos are in live share links of their current project, named here, so cannot leave it. */
+  | { kind: 'shared'; links: string[] };
 
 export interface EventRepo {
   /** `missing`: the studio has no such project. */
@@ -39,12 +55,11 @@ export interface EventRepo {
   update(companyId: string, eventId: string, change: EventEdit): Promise<EventChange>;
   /** Soft-deletes the event; its photos are no longer under any event. False when there is none. */
   remove(companyId: string, eventId: string): Promise<boolean>;
-  /** Puts a photo of the studio under one of its events, or (null) under none. */
-  setImageEvent(
-    companyId: string,
-    imageId: string,
-    eventId: string | null,
-  ): Promise<ImageEventChange>;
+  /**
+   * Moves photos of the studio (not deleted) to another project and/or under an event, in one
+   * transaction: all of them or none. Ids the studio does not own are left out of `images`.
+   */
+  placeImages(companyId: string, imageIds: string[], place: ImagePlace): Promise<ImagePlaceChange>;
 }
 
 /** An event of the studio, in a project that still exists. */
@@ -152,20 +167,77 @@ export function createPrismaEventRepo(prisma: Db): EventRepo {
       });
     },
 
-    async setImageEvent(companyId, imageId, eventId) {
-      if (eventId) {
-        const event = await prisma.event.findFirst({
-          where: liveEvent(companyId, eventId),
-          select: { id: true },
+    async placeImages(companyId, imageIds, { projectId, eventId }) {
+      return prisma.$transaction(async (tx): Promise<ImagePlaceChange> => {
+        const photos = await tx.image.findMany({
+          where: { id: { in: imageIds }, companyId, deletedAt: null },
+          select: { id: true, projectId: true, eventId: true },
         });
-        if (!event) return { kind: 'missing-event' };
-      }
-      const result = await prisma.image.updateMany({
-        where: { id: imageId, companyId, deletedAt: null },
-        data: { eventId },
+        if (projectId) {
+          const project = await tx.project.findFirst({
+            where: { id: projectId, companyId, deletedAt: null },
+            select: { id: true },
+          });
+          if (!project) return { kind: 'missing-project' };
+        }
+        if (eventId) {
+          const event = await tx.event.findFirst({
+            where: liveEvent(companyId, eventId),
+            select: { projectId: true },
+          });
+          if (!event) return { kind: 'missing-event' };
+          const homes = projectId ? [projectId] : photos.map((photo) => photo.projectId);
+          if (homes.some((home) => home !== event.projectId)) return { kind: 'event-elsewhere' };
+        }
+
+        // A photo in a share link of its project stays: the link would show a photo of another job.
+        // A link that was turned off can never show anything again, so it does not hold photos back.
+        const leaving = projectId ? photos.filter((photo) => photo.projectId !== projectId) : [];
+        if (leaving.length > 0) {
+          const entries = await tx.shareLinkImage.findMany({
+            where: {
+              companyId,
+              imageId: { in: leaving.map((photo) => photo.id) },
+              shareLink: { revokedAt: null },
+            },
+            select: { imageId: true, shareLink: { select: { name: true, projectId: true } } },
+          });
+          const homeOf = new Map(leaving.map((photo) => [photo.id, photo.projectId]));
+          const links = [
+            ...new Set(
+              entries
+                .filter((entry) => entry.shareLink.projectId === homeOf.get(entry.imageId))
+                .map((entry) => entry.shareLink.name),
+            ),
+          ].sort((a, b) => a.localeCompare(b));
+          if (links.length > 0) return { kind: 'shared', links };
+        }
+
+        const placed = photos.map((photo) => {
+          const moves = projectId !== undefined && photo.projectId !== projectId;
+          return {
+            id: photo.id,
+            projectId: projectId ?? photo.projectId,
+            // Its old event is in the old project, so a move clears it unless a new one is given.
+            eventId: eventId !== undefined ? eventId : moves ? null : photo.eventId,
+          };
+        });
+        // One statement per destination: the project and the event change together, so the
+        // (eventId, projectId) key is never broken in between.
+        const groups = new Map<string, string[]>();
+        for (const photo of placed) {
+          const key = `${photo.projectId}|${photo.eventId ?? ''}`;
+          groups.set(key, [...(groups.get(key) ?? []), photo.id]);
+        }
+        for (const [key, ids] of groups) {
+          const [target, event] = key.split('|');
+          await tx.image.updateMany({
+            where: { id: { in: ids }, companyId },
+            data: { projectId: target!, eventId: event || null },
+          });
+        }
+        return { kind: 'saved', images: placed };
       });
-      if (result.count === 0) return { kind: 'missing-image' };
-      return { kind: 'saved', image: { id: imageId, eventId } };
     },
   };
 }
@@ -227,12 +299,58 @@ export function registerEventRoutes(app: FastifyInstance, repo: EventRepo, guard
       const body = parseBody(updateImageRequestSchema, request.body, reply);
       if (!body) return reply;
       const { imageId } = request.params;
-      const result = UUID.test(imageId)
-        ? await repo.setImageEvent(member.companyId, imageId, body.eventId)
-        : ({ kind: 'missing-image' } as const);
-      if (result.kind === 'missing-image') return fail(reply, 404, 'Photo not found.');
-      if (result.kind === 'missing-event') return fail(reply, 400, 'Event not found.');
-      return { image: result.image };
+      if (!UUID.test(imageId)) return fail(reply, 404, 'Photo not found.');
+      const result = await repo.placeImages(member.companyId, [imageId], body);
+      if (result.kind !== 'saved') return refusePlace(reply, result);
+      const [image] = result.images;
+      if (!image) return fail(reply, 404, 'Photo not found.');
+      return { image };
     },
   );
+
+  // Several photos at once, all or none. A POST, so the list of ids travels in the body.
+  app.post<{ Body: MoveImagesRequest }>(
+    '/images/move',
+    async (request, reply): Promise<MoveImagesResponse | FastifyReply> => {
+      const member = await guard(request, reply);
+      if (!member) return reply;
+      const parsed = moveImagesRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return fail(reply, 400, `Choose between 1 and ${MOVE_IMAGES_MAX} photos and a project.`);
+      }
+      const { imageIds, projectId, eventId } = parsed.data;
+      const result = await repo.placeImages(member.companyId, [...new Set(imageIds)], {
+        projectId,
+        ...(eventId !== undefined ? { eventId } : {}),
+      });
+      if (result.kind !== 'saved') return refusePlace(reply, result);
+      return { moved: result.images.length };
+    },
+  );
+}
+
+/** ["Family", "Haldi", "Wedding"] becomes '"Family", "Haldi" and "Wedding"', for a sentence. */
+function quoted(names: string[]): string {
+  const list = names.map((name) => `"${name}"`);
+  return list.length <= 1 ? (list[0] ?? '') : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`;
+}
+
+function refusePlace(reply: FastifyReply, result: Exclude<ImagePlaceChange, { kind: 'saved' }>) {
+  switch (result.kind) {
+    case 'missing-project':
+      return fail(reply, 404, 'Project not found.');
+    case 'missing-event':
+      return fail(reply, 400, 'Event not found.');
+    case 'event-elsewhere':
+      return fail(
+        reply,
+        400,
+        'That event belongs to another project. Move the photos there first.',
+      );
+    case 'shared':
+      return reply.code(409).send({
+        error: `These photos are in the share link${result.links.length > 1 ? 's' : ''} ${quoted(result.links)} of their project, so they cannot move. Turn the link${result.links.length > 1 ? 's' : ''} off and make a new one, or leave the photos where they are.`,
+        links: result.links,
+      });
+  }
 }

@@ -5,7 +5,10 @@ import {
   MAKE_COPY_QUEUE_OPTIONS,
   PROCESS_IMAGE_QUEUE,
   PROCESS_IMAGE_QUEUE_OPTIONS,
+  PROCESS_LOGO_QUEUE,
+  PROCESS_LOGO_QUEUE_OPTIONS,
   makeCopyJobSchema,
+  processLogoJobSchema,
 } from '@shotroom/shared';
 import {
   createStorageClient,
@@ -21,10 +24,12 @@ import { handleProcessImageJob } from './handle-job';
 import { createImageReader } from './imaging/reader';
 import { processImage } from './process-image';
 import { makeCopy } from './make-copy';
+import { processLogo } from './process-logo';
 import { purgeDeletedPhotos } from './purge-deleted';
 import {
   createPrismaAbandonedUploadsRepo,
   createPrismaCopyRepo,
+  createPrismaLogoRepo,
   createPrismaProcessingRepo,
   createPrismaPurgeRepo,
 } from './repo';
@@ -75,6 +80,7 @@ boss.on('error', (error) => logger.error({ err: error }, 'queue error'));
 await boss.start();
 await boss.createQueue(PROCESS_IMAGE_QUEUE, PROCESS_IMAGE_QUEUE_OPTIONS);
 await boss.createQueue(MAKE_COPY_QUEUE, MAKE_COPY_QUEUE_OPTIONS);
+await boss.createQueue(PROCESS_LOGO_QUEUE, PROCESS_LOGO_QUEUE_OPTIONS);
 
 const log = {
   info: (message: string, fields: Record<string, unknown> = {}) => logger.info(fields, message),
@@ -86,8 +92,8 @@ await boss.work(PROCESS_IMAGE_QUEUE, { localConcurrency: 2 }, async ([job]) => {
   if (!job) return;
   await handleProcessImageJob(
     {
-      processImage: (imageId) => processImage(deps, imageId),
-      giveUp: (imageId, problem) => repo.giveUp(imageId, problem),
+      processImage: (ref) => processImage(deps, ref),
+      giveUp: (ref, problem) => repo.giveUp(ref, problem),
       log,
     },
     job,
@@ -101,12 +107,30 @@ await boss.work(MAKE_COPY_QUEUE, { localConcurrency: 1 }, async ([job]) => {
   if (!job) return;
   const parsed = makeCopyJobSchema.safeParse(job.data);
   if (!parsed.success) {
-    log.error('dropping copy job: it has no valid photo and kind', undefined, { jobId: job.id });
+    log.error('dropping copy job: it has no valid studio, photo and kind', undefined, {
+      jobId: job.id,
+    });
     return;
   }
-  const { imageId, kind } = parsed.data;
-  const outcome = await makeCopy(copyDeps, imageId, kind);
-  log.info(`copy ${outcome}`, { imageId, kind, jobId: job.id });
+  const { companyId, imageId, kind } = parsed.data;
+  const outcome = await makeCopy(copyDeps, { companyId, imageId }, kind);
+  log.info(`copy ${outcome}`, { companyId, imageId, kind, jobId: job.id });
+});
+
+// Studio logos: resized to a small WebP. The job names its studio; the logo repo loads with it.
+const logoDeps = {
+  repo: createPrismaLogoRepo(prisma),
+  files: { ...deps.files, remove: (key: string) => deleteObject(storage, env.S3_BUCKET, key) },
+};
+await boss.work(PROCESS_LOGO_QUEUE, { localConcurrency: 1 }, async ([job]) => {
+  if (!job) return;
+  const parsed = processLogoJobSchema.safeParse(job.data);
+  if (!parsed.success) {
+    log.error('dropping logo job: it has no valid studio and file', undefined, { jobId: job.id });
+    return;
+  }
+  const outcome = await processLogo(logoDeps, parsed.data);
+  log.info(`logo ${outcome}`, { companyId: parsed.data.companyId, jobId: job.id });
 });
 
 /**
@@ -116,8 +140,8 @@ await boss.work(MAKE_COPY_QUEUE, { localConcurrency: 1 }, async ([job]) => {
 async function sweep() {
   try {
     const ids = await repo.listWaiting({ olderThanSeconds: SWEEP_AFTER_SECONDS, limit: 200 });
-    for (const imageId of ids) {
-      await boss.send(PROCESS_IMAGE_QUEUE, { imageId }, { singletonKey: imageId });
+    for (const { companyId, imageId } of ids) {
+      await boss.send(PROCESS_IMAGE_QUEUE, { companyId, imageId }, { singletonKey: imageId });
     }
     if (ids.length > 0) log.info('sweep queued waiting photos', { count: ids.length });
   } catch (error) {

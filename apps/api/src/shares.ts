@@ -5,6 +5,7 @@ import type { DownloadQuality } from '@shotroom/shared';
 export interface ShareRow {
   id: string;
   name: string;
+  project: { id: string; name: string };
   photoCount: number;
   likeCount: number;
   downloadCount: number;
@@ -16,6 +17,10 @@ export interface ShareRow {
 
 /** What decides whether a client may use a link at all. */
 export interface LinkRow {
+  /** The link's studio. Every later query for this client loads with it. */
+  companyId: string;
+  /** The studio's address, to check against the gallery's host or /g/{slug} path. */
+  studioSlug: string;
   expiresAt: Date | null;
   revokedAt: Date | null;
   downloads: DownloadQuality[];
@@ -26,10 +31,26 @@ export interface LinkRow {
   checkedAt: Date;
 }
 
+/** The studio as its galleries show it, before the logo address is signed. */
+export interface StudioBrandRow {
+  slug: string;
+  displayName: string;
+  tagline: string | null;
+  accentColor: string | null;
+  logoKey: string | null;
+}
+
+/** A link, found by its token, and its studio: what every client route starts from. */
+export interface OpenLink {
+  companyId: string;
+  shareLinkId: string;
+}
+
 /** What a client may see through one link, before addresses are signed. */
 export interface GalleryRow {
   name: string;
   studioName: string;
+  studio: StudioBrandRow;
   expiresAt: Date | null;
   revokedAt: Date | null;
   downloads: DownloadQuality[];
@@ -72,6 +93,7 @@ export interface ClientRow {
 
 /** Everything needed to hand out one file of a photo. */
 export interface DownloadSource {
+  companyId: string;
   imageId: string;
   filename: string;
   originalKey: string;
@@ -80,72 +102,91 @@ export interface DownloadSource {
   copies: Partial<Record<'JPEG_COPY' | 'WEB_COPY', string>>;
 }
 
+/** What making a link did. */
+export type ShareCreate =
+  | { kind: 'created'; row: ShareRow }
+  /** The studio has no such project, or it was deleted. */
+  | { kind: 'missing-project' }
+  /** The first id, in the order given, that is not a photo of the project (or of the studio). */
+  | { kind: 'outside-project'; imageId: string }
+  /** Every photo is of the project, but none can be shared yet (unfinished or deleted). */
+  | { kind: 'nothing-shareable' };
+
+export type ShareUpdate =
+  | { kind: 'updated'; row: ShareRow }
+  /** No such link in the studio, or it was turned off. */
+  | { kind: 'missing' }
+  | { kind: 'missing-project' }
+  /** The first photo of the link, in the client's order, that is not of the new project. */
+  | { kind: 'outside-project'; imageId: string };
+
 export interface ShareRepo {
   /**
-   * Creates a link with the studio's photos among `imageIds` that can be shared (uploaded, not
-   * deleted), in the order given. Ids of other studios are ignored. Null when none can be shared.
+   * Creates a link for one project with its photos among `imageIds` that can be shared (uploaded,
+   * not deleted), in the order given. Every id must be a photo of that project.
    */
   create(input: {
     companyId: string;
     userId: string;
+    projectId: string;
     name: string;
     imageIds: string[];
     expiresAt: Date | null;
     downloads: DownloadQuality[];
-  }): Promise<ShareRow | null>;
+  }): Promise<ShareCreate>;
   /** The studio's links, newest first. */
   list(companyId: string): Promise<ShareRow[]>;
   /** Turns a link off. False when the studio has no such link, or it was already off. */
   revoke(companyId: string, shareLinkId: string): Promise<boolean>;
   /**
-   * Changes when a link ends and what clients may download. `expiresInDays` counts from the
-   * database's clock; null means no end date; left out keeps the current one. Null when the studio
-   * has no such link or it was turned off (a turned-off link stays off).
+   * Changes a link's project, when it ends and what clients may download. `expiresInDays` counts
+   * from the database's clock; null means no end date; left out keeps the current one. A link that
+   * was turned off cannot be changed (it stays off). Another project is refused unless every photo
+   * of the link belongs to it.
    */
   update(input: {
     companyId: string;
     shareLinkId: string;
+    projectId: string;
     expiresInDays?: number | null;
     downloads?: DownloadQuality[];
-  }): Promise<ShareRow | null>;
-  /** A link's state and what it allows, or null when it does not exist (or its studio was removed). */
+  }): Promise<ShareUpdate>;
+  /**
+   * A link's studio, state and what it allows, or null when it does not exist (or its studio was
+   * removed). The one query of a client's visit that is not scoped to a studio: it is how the studio
+   * is found. Every other client method takes the OpenLink it returns.
+   */
   findLink(shareLinkId: string): Promise<LinkRow | null>;
   /**
    * The only way a client reaches photos. Shows a photo only when it is in this link, belongs to the
    * link's studio, is not deleted, and has its preview and thumbnail. Expiry is the caller's check.
    */
-  gallery(shareLinkId: string, visitorId: string | null): Promise<GalleryRow | null>;
+  gallery(link: OpenLink, visitorId: string | null): Promise<GalleryRow | null>;
   /**
    * Puts or takes away one visitor's heart on one photo of a link. False when the photo is not
    * visible through that link (the same rules as `gallery`).
    */
-  setLike(input: {
-    shareLinkId: string;
-    imageId: string;
-    visitorId: string;
-    liked: boolean;
-  }): Promise<boolean>;
+  setLike(
+    link: OpenLink,
+    input: { imageId: string; visitorId: string; liked: boolean },
+  ): Promise<boolean>;
   /** One photo for a client download, under exactly the same rules as `gallery`. */
-  findSharedImage(shareLinkId: string, imageId: string): Promise<DownloadSource | null>;
+  findSharedImage(link: OpenLink, imageId: string): Promise<DownloadSource | null>;
   /** One photo of the studio's own library, for the studio's own download. */
   findStudioImage(companyId: string, imageId: string): Promise<DownloadSource | null>;
   /**
    * Links a visitor of a link to a client of the link's studio: the client with this email when
    * there is one, otherwise a new client. Giving a name again renames that visitor's client.
    */
-  identify(input: {
-    shareLinkId: string;
-    visitorId: string;
-    name: string;
-    email?: string;
-  }): Promise<void>;
+  identify(
+    link: OpenLink,
+    input: { visitorId: string; name: string; email?: string },
+  ): Promise<void>;
   /** Notes one file a client downloaded. */
-  recordDownload(input: {
-    shareLinkId: string;
-    imageId: string;
-    quality: DownloadQuality;
-    visitorId: string | null;
-  }): Promise<void>;
+  recordDownload(
+    link: OpenLink,
+    input: { imageId: string; quality: DownloadQuality; visitorId: string | null },
+  ): Promise<void>;
   /** Who liked and downloaded what through one link of the studio. Null when it has no such link. */
   activity(companyId: string, shareLinkId: string): Promise<VisitorRow[] | null>;
   /** The studio's clients, newest first. */
@@ -160,6 +201,7 @@ function visibleImage(companyId: string) {
 const SHARE_SELECT = {
   id: true,
   name: true,
+  project: { select: { id: true, name: true } },
   downloads: true,
   createdAt: true,
   expiresAt: true,
@@ -170,6 +212,7 @@ const SHARE_SELECT = {
 function toShareRow(link: {
   id: string;
   name: string;
+  project: { id: string; name: string };
   downloads: DownloadQuality[];
   createdAt: Date;
   expiresAt: Date | null;
@@ -195,6 +238,7 @@ const SOURCE_VERSIONS = {
 
 function toSource(image: {
   id: string;
+  companyId: string;
   originalFilename: string;
   versions: { kind: string; storageKey: string }[];
 }): DownloadSource | null {
@@ -207,6 +251,7 @@ function toSource(image: {
   if (jpeg) copies.JPEG_COPY = jpeg;
   if (web) copies.WEB_COPY = web;
   return {
+    companyId: image.companyId,
     imageId: image.id,
     filename: image.originalFilename,
     originalKey,
@@ -225,19 +270,37 @@ async function databaseNow(db: Db, plusDays = 0): Promise<Date> {
 }
 
 export function createPrismaShareRepo(prisma: Db): ShareRepo {
+  // A client's token names a link, and the link names its studio. Only that first read is unscoped.
+  const tokenLookup = prisma.$unscoped('resolving tenancy: a gallery link by its token');
   return {
-    async create({ companyId, userId, name, imageIds, expiresAt, downloads }) {
-      return prisma.$transaction(async (tx) => {
-        const found = await tx.image.findMany({
-          where: { id: { in: imageIds }, ...visibleImage(companyId) },
+    async create({ companyId, userId, projectId, name, imageIds, expiresAt, downloads }) {
+      return prisma.$transaction(async (tx): Promise<ShareCreate> => {
+        const project = await tx.project.findFirst({
+          where: { id: projectId, companyId, deletedAt: null },
           select: { id: true },
         });
-        const usable = new Set(found.map((image) => image.id));
-        const ordered = [...new Set(imageIds)].filter((id) => usable.has(id));
-        if (ordered.length === 0) return null;
+        if (!project) return { kind: 'missing-project' };
+        const wanted = [...new Set(imageIds)];
+        // Deleted and unfinished photos of the project are left out, as before; another
+        // project's (or studio's) photo is refused.
+        const ofProject = await tx.image.findMany({
+          where: { id: { in: wanted }, companyId, projectId },
+          select: { id: true, deletedAt: true, status: true },
+        });
+        const inProject = new Set(ofProject.map((image) => image.id));
+        const outside = wanted.find((id) => !inProject.has(id));
+        if (outside) return { kind: 'outside-project', imageId: outside };
+        const usable = new Set(
+          ofProject
+            .filter((image) => !image.deletedAt && image.status === 'UPLOADED')
+            .map((image) => image.id),
+        );
+        const ordered = wanted.filter((id) => usable.has(id));
+        if (ordered.length === 0) return { kind: 'nothing-shareable' };
         const link = await tx.shareLink.create({
           data: {
             companyId,
+            projectId,
             createdById: userId,
             name,
             expiresAt,
@@ -248,7 +311,7 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
           },
           select: SHARE_SELECT,
         });
-        return toShareRow(link);
+        return { kind: 'created', row: toShareRow(link) };
       });
     },
 
@@ -270,40 +333,65 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
       return result.count > 0;
     },
 
-    async update({ companyId, shareLinkId, expiresInDays, downloads }) {
-      const data: { expiresAt?: Date | null; downloads?: DownloadQuality[] } = {};
+    async update({ companyId, shareLinkId, projectId, expiresInDays, downloads }) {
+      const data: { projectId: string; expiresAt?: Date | null; downloads?: DownloadQuality[] } = {
+        projectId,
+      };
       if (downloads !== undefined) data.downloads = downloads;
       if (expiresInDays !== undefined) {
         data.expiresAt = expiresInDays === null ? null : await databaseNow(prisma, expiresInDays);
       }
-      // Scoped to the studio and to links still on, in the same statement as the change.
-      const result = await prisma.shareLink.updateMany({
-        where: { id: shareLinkId, companyId, revokedAt: null },
-        data,
+      return prisma.$transaction(async (tx): Promise<ShareUpdate> => {
+        const link = await tx.shareLink.findFirst({
+          where: { id: shareLinkId, companyId, revokedAt: null },
+          select: { projectId: true },
+        });
+        if (!link) return { kind: 'missing' };
+        if (link.projectId !== projectId) {
+          const project = await tx.project.findFirst({
+            where: { id: projectId, companyId, deletedAt: null },
+            select: { id: true },
+          });
+          if (!project) return { kind: 'missing-project' };
+          const outside = await tx.shareLinkImage.findFirst({
+            where: { shareLinkId, companyId, image: { projectId: { not: projectId } } },
+            orderBy: { position: 'asc' },
+            select: { imageId: true },
+          });
+          if (outside) return { kind: 'outside-project', imageId: outside.imageId };
+        }
+        // Scoped to the studio and to links still on, in the same statement as the change.
+        const result = await tx.shareLink.updateMany({
+          where: { id: shareLinkId, companyId, revokedAt: null },
+          data,
+        });
+        if (result.count === 0) return { kind: 'missing' };
+        const row = await tx.shareLink.findFirstOrThrow({
+          where: { id: shareLinkId, companyId },
+          select: SHARE_SELECT,
+        });
+        return { kind: 'updated', row: toShareRow(row) };
       });
-      if (result.count === 0) return null;
-      const link = await prisma.shareLink.findFirst({
-        where: { id: shareLinkId, companyId },
-        select: SHARE_SELECT,
-      });
-      return link ? toShareRow(link) : null;
     },
 
     async findLink(shareLinkId) {
       const [link, checkedAt] = await Promise.all([
-        prisma.shareLink.findUnique({
+        tokenLookup.shareLink.findUnique({
           where: { id: shareLinkId },
           select: {
+            companyId: true,
             expiresAt: true,
             revokedAt: true,
             downloads: true,
-            company: { select: { deletedAt: true } },
+            company: { select: { deletedAt: true, slug: true } },
           },
         }),
         databaseNow(prisma),
       ]);
       if (!link || link.company.deletedAt) return null;
       return {
+        companyId: link.companyId,
+        studioSlug: link.company.slug,
         expiresAt: link.expiresAt,
         revokedAt: link.revokedAt,
         downloads: link.downloads,
@@ -311,10 +399,27 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
       };
     },
 
-    async gallery(shareLinkId, visitorId) {
-      const link = await prisma.shareLink.findUnique({
-        where: { id: shareLinkId },
-        include: { company: { select: { name: true, deletedAt: true } } },
+    async gallery({ companyId, shareLinkId }, visitorId) {
+      const link = await prisma.shareLink.findFirst({
+        where: { id: shareLinkId, companyId },
+        include: {
+          company: {
+            select: {
+              name: true,
+              slug: true,
+              deletedAt: true,
+              profile: {
+                select: {
+                  displayName: true,
+                  tagline: true,
+                  accentColor: true,
+                  suggestedAccent: true,
+                  logoKey: true,
+                },
+              },
+            },
+          },
+        },
       });
       if (!link || link.company.deletedAt) return null;
       const entries = await prisma.shareLinkImage.findMany({
@@ -339,7 +444,7 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
         visitorId
           ? (
               await prisma.shareLike.findMany({
-                where: { shareLinkId, visitorId },
+                where: { shareLinkId, companyId, visitorId },
                 select: { imageId: true },
               })
             ).map((like) => like.imageId)
@@ -372,9 +477,18 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
             select: { client: { select: { name: true } } },
           })
         : null;
+      const profile = link.company.profile;
       return {
         name: link.name,
-        studioName: link.company.name,
+        studioName: profile?.displayName ?? link.company.name,
+        studio: {
+          slug: link.company.slug,
+          displayName: profile?.displayName ?? link.company.name,
+          tagline: profile?.tagline ?? null,
+          // The owner's accent, or else the one suggested from the logo.
+          accentColor: profile?.accentColor ?? profile?.suggestedAccent ?? null,
+          logoKey: profile?.logoKey ?? null,
+        },
         expiresAt: link.expiresAt,
         revokedAt: link.revokedAt,
         downloads: link.downloads,
@@ -383,9 +497,9 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
       };
     },
 
-    async setLike({ shareLinkId, imageId, visitorId, liked }) {
-      const entry = await prisma.shareLinkImage.findUnique({
-        where: { shareLinkId_imageId: { shareLinkId, imageId } },
+    async setLike({ companyId, shareLinkId }, { imageId, visitorId, liked }) {
+      const entry = await prisma.shareLinkImage.findFirst({
+        where: { shareLinkId, imageId, companyId },
         select: {
           companyId: true,
           image: { select: { companyId: true, deletedAt: true, status: true } },
@@ -400,19 +514,21 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
       const id = { shareLinkId_imageId_visitorId: { shareLinkId, imageId, visitorId } };
       if (liked) {
         await prisma.shareLike.upsert({
-          where: id,
+          where: { ...id, companyId },
           create: { shareLinkId, imageId, visitorId, companyId: entry.companyId },
           update: {},
         });
       } else {
-        await prisma.shareLike.deleteMany({ where: { shareLinkId, imageId, visitorId } });
+        await prisma.shareLike.deleteMany({
+          where: { shareLinkId, imageId, visitorId, companyId },
+        });
       }
       return true;
     },
 
-    async findSharedImage(shareLinkId, imageId) {
-      const entry = await prisma.shareLinkImage.findUnique({
-        where: { shareLinkId_imageId: { shareLinkId, imageId } },
+    async findSharedImage({ companyId, shareLinkId }, imageId) {
+      const entry = await prisma.shareLinkImage.findFirst({
+        where: { shareLinkId, imageId, companyId },
         select: {
           companyId: true,
           image: {
@@ -443,17 +559,11 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
     async findStudioImage(companyId, imageId) {
       const image = await prisma.image.findFirst({
         where: { id: imageId, ...visibleImage(companyId) },
-        select: { id: true, originalFilename: true, ...SOURCE_VERSIONS },
+        select: { id: true, companyId: true, originalFilename: true, ...SOURCE_VERSIONS },
       });
       return image ? toSource(image) : null;
     },
-    async identify({ shareLinkId, visitorId, name, email }) {
-      const link = await prisma.shareLink.findUnique({
-        where: { id: shareLinkId },
-        select: { companyId: true },
-      });
-      if (!link) return;
-      const { companyId } = link;
+    async identify({ companyId }, { visitorId, name, email }) {
       await prisma.$transaction(async (tx) => {
         const current = await tx.clientVisitor.findUnique({
           where: { companyId_visitorId: { companyId, visitorId } },
@@ -465,11 +575,11 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
         let clientId: string;
         if (byEmail) {
           clientId = byEmail.id;
-          await tx.client.update({ where: { id: clientId }, data: { name } });
+          await tx.client.updateMany({ where: { id: clientId, companyId }, data: { name } });
         } else if (current && (!email || !current.client.email)) {
           // The same browser corrects its name, or adds an email for the first time.
           clientId = current.client.id;
-          await tx.client.update({ where: { id: clientId }, data: { name, email } });
+          await tx.client.updateMany({ where: { id: clientId, companyId }, data: { name, email } });
         } else {
           clientId = (await tx.client.create({ data: { companyId, name, email } })).id;
         }
@@ -481,14 +591,9 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
       });
     },
 
-    async recordDownload({ shareLinkId, imageId, quality, visitorId }) {
-      const link = await prisma.shareLink.findUnique({
-        where: { id: shareLinkId },
-        select: { companyId: true },
-      });
-      if (!link) return;
+    async recordDownload({ companyId, shareLinkId }, { imageId, quality, visitorId }) {
       await prisma.downloadEvent.create({
-        data: { companyId: link.companyId, shareLinkId, imageId, quality, visitorId },
+        data: { companyId, shareLinkId, imageId, quality, visitorId },
       });
     },
 
@@ -500,7 +605,7 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
       if (!link) return null;
       const [likes, downloads] = await Promise.all([
         prisma.shareLike.findMany({
-          where: { shareLinkId, image: { deletedAt: null } },
+          where: { shareLinkId, companyId, image: { deletedAt: null } },
           select: {
             visitorId: true,
             createdAt: true,
@@ -509,7 +614,7 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
           orderBy: { createdAt: 'asc' },
         }),
         prisma.downloadEvent.findMany({
-          where: { shareLinkId },
+          where: { shareLinkId, companyId },
           select: { visitorId: true, createdAt: true },
         }),
       ]);

@@ -34,6 +34,7 @@ const project: ProjectDetail = {
   date: null,
   notes: null,
   client: { id: ID, name: 'Priya & Arjun', email: null },
+  isImported: false,
   enquiryId: ID,
   createdAt: NOW,
   updatedAt: NOW,
@@ -46,6 +47,7 @@ const event: ProjectEvent = {
   name: 'Haldi',
   date: '2027-02-13',
   startTime: null,
+  days: 1,
   location: null,
   notes: null,
   photographers: [],
@@ -76,9 +78,10 @@ function recordingRepos() {
     project: project as ProjectDetail | null,
     event: { kind: 'saved', event } as Awaited<ReturnType<CrmDeps['events']['create']>>,
     removed: true,
-    image: { kind: 'saved', image: { id: ID, eventId: ID } } as Awaited<
-      ReturnType<CrmDeps['events']['setImageEvent']>
+    place: { kind: 'saved', images: [{ id: ID, projectId: ID, eventId: ID }] } as Awaited<
+      ReturnType<CrmDeps['events']['placeImages']>
     >,
+    projectRemoval: { kind: 'deleted' } as Awaited<ReturnType<CrmDeps['projects']['remove']>>,
     photographer: photographer as Photographer | null,
   };
   const record =
@@ -100,12 +103,13 @@ function recordingRepos() {
       list: record('projects.list', empty),
       find: record('projects.find', () => answers.project),
       update: record('projects.update', () => answers.project),
+      remove: record('projects.remove', () => answers.projectRemoval),
     },
     events: {
       create: record('events.create', () => answers.event),
       update: record('events.update', () => answers.event),
       remove: record('events.remove', () => answers.removed),
-      setImageEvent: record('events.setImageEvent', () => answers.image),
+      placeImages: record('events.placeImages', () => answers.place),
     },
     team: {
       list: record('team.list', empty),
@@ -122,7 +126,7 @@ let repos: ReturnType<typeof recordingRepos>;
 beforeEach(() => {
   repos = recordingRepos();
   app = buildApp({
-    env: { NODE_ENV: 'test', WEB_ORIGIN: 'http://localhost:5173' },
+    env: { NODE_ENV: 'test', WEB_ORIGIN: ['http://localhost:5173'] as [string] },
     checkDatabase: async () => {},
     checkStorage: async () => {},
     accounts: fakeAccounts().accounts,
@@ -163,6 +167,8 @@ describe('who may call the CRM', () => {
     ['POST', '/team'],
     ['PATCH', `/team/${ID}`],
     ['PATCH', `/images/${ID}`],
+    ['POST', '/images/move'],
+    ['DELETE', `/projects/${ID}`],
   ] as [Method, string][])('%s %s needs a signed-in studio member', async (method, url) => {
     expect((await send(method, url, {}, null)).statusCode).toBe(401);
     expect((await send(method, url, {}, 'carol')).statusCode).toBe(403);
@@ -175,6 +181,12 @@ describe('who may call the CRM', () => {
     expect((await send('PATCH', `/team/${ID}`, { active: false }, 'dave')).statusCode).toBe(403);
     expect(called('team.create')).toEqual([]);
     expect(called('team.update')).toEqual([]);
+  });
+
+  it('only the owner deletes a project', async () => {
+    expect((await send('DELETE', `/projects/${ID}`, undefined, 'dave')).statusCode).toBe(403);
+    expect(called('projects.remove')).toEqual([]);
+    expect((await send('DELETE', `/projects/${ID}`)).statusCode).toBe(204);
   });
 
   it('a member (not only the owner) can work on enquiries, projects and events', async () => {
@@ -264,10 +276,21 @@ describe('validation', () => {
       { photographers: [{ photographerId: ID }, { photographerId: ID }] },
     ],
     ['a photo event id that is not an id', `/images/${ID}`, { eventId: 'haldi' }],
-    ['a photo with no event field', `/images/${ID}`, {}],
+    ['a photo project id that is not an id', `/images/${ID}`, { projectId: 'wedding' }],
+    ['a photo with nothing to change', `/images/${ID}`, {}],
     ['a team member who is not true or false', `/team/${ID}`, { active: 'no' }],
   ])('refuses %s (400)', async (_case, url, body) => {
     expect((await send('PATCH', url, body)).statusCode).toBe(400);
+    expect(repos.calls).toEqual([]);
+  });
+
+  it.each([
+    ['no project', { imageIds: [ID] }],
+    ['no photos', { imageIds: [], projectId: ID }],
+    ['more than 500 photos', { imageIds: Array(501).fill(ID), projectId: ID }],
+    ['a photo id that is not an id', { imageIds: ['IMG_0001'], projectId: ID }],
+  ])('refuses a move with %s (400)', async (_case, body) => {
+    expect((await send('POST', '/images/move', body)).statusCode).toBe(400);
     expect(repos.calls).toEqual([]);
   });
 
@@ -339,7 +362,8 @@ describe('answers', () => {
     repos.answers.project = null;
     repos.answers.event = { kind: 'missing' };
     repos.answers.removed = false;
-    repos.answers.image = { kind: 'missing-image' };
+    repos.answers.place = { kind: 'saved', images: [] };
+    repos.answers.projectRemoval = { kind: 'missing' };
     repos.answers.photographer = null;
     const answers = await Promise.all([
       send('GET', `/enquiries/${ID}`),
@@ -352,8 +376,9 @@ describe('answers', () => {
       send('DELETE', `/events/${ID}`),
       send('PATCH', `/images/${ID}`, { eventId: null }),
       send('PATCH', `/team/${ID}`, { active: false }),
+      send('DELETE', `/projects/${ID}`),
     ]);
-    expect(answers.map((answer) => answer.statusCode)).toEqual(Array(10).fill(404));
+    expect(answers.map((answer) => answer.statusCode)).toEqual(Array(11).fill(404));
   });
 
   it('refuses a photographer who is not on the team, and an event of another studio for a photo', async () => {
@@ -363,8 +388,61 @@ describe('answers', () => {
     });
     expect(assign.statusCode).toBe(400);
     expect(assign.json().error).toContain('not on your team');
-    repos.answers.image = { kind: 'missing-event' };
+    repos.answers.place = { kind: 'missing-event' };
     expect((await send('PATCH', `/images/${ID}`, { eventId: ID })).statusCode).toBe(400);
+    repos.answers.place = { kind: 'event-elsewhere' };
+    const elsewhere = await send('PATCH', `/images/${ID}`, { eventId: ID });
+    expect(elsewhere.statusCode).toBe(400);
+    expect(elsewhere.json().error).toContain('another project');
+  });
+
+  it('moves photos in one call and passes the project and event to the repo', async () => {
+    repos.answers.place = {
+      kind: 'saved',
+      images: [
+        { id: ID, projectId: ID, eventId: null },
+        { id: ID, projectId: ID, eventId: null },
+      ],
+    };
+    const other = randomUUID();
+    const response = await send('POST', '/images/move', {
+      imageIds: [ID, other, ID],
+      projectId: ID,
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ moved: 2 });
+    expect(called('events.placeImages')[0]?.args).toEqual([
+      'studio-alice',
+      [ID, other],
+      { projectId: ID },
+    ]);
+  });
+
+  it('refuses a move with 409 naming the share links that hold the photos', async () => {
+    repos.answers.place = { kind: 'shared', links: ['Family', 'Priya & Arjun, wedding'] };
+    for (const response of [
+      await send('POST', '/images/move', { imageIds: [ID], projectId: ID }),
+      await send('PATCH', `/images/${ID}`, { projectId: ID }),
+    ]) {
+      expect(response.statusCode).toBe(409);
+      expect(response.json().links).toEqual(['Family', 'Priya & Arjun, wedding']);
+      expect(response.json().error).toContain('"Family" and "Priya & Arjun, wedding"');
+    }
+  });
+
+  it('refuses a move to a project the studio does not have (404)', async () => {
+    repos.answers.place = { kind: 'missing-project' };
+    expect((await send('POST', '/images/move', { imageIds: [ID], projectId: ID })).statusCode).toBe(
+      404,
+    );
+  });
+
+  it('refuses to delete a project that still has photos (409, with the count)', async () => {
+    repos.answers.projectRemoval = { kind: 'has-photos', photoCount: 12 };
+    const response = await send('DELETE', `/projects/${ID}`);
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ photoCount: 12 });
+    expect(response.json().error).toContain('12 photos');
   });
 
   it('changing the status of a booked enquiry answers 409', async () => {

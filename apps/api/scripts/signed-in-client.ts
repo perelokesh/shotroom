@@ -51,3 +51,29 @@ export async function signUpWithStudio(
   }
   return client;
 }
+
+/**
+ * Makes a project for the studio the way the web app does (an enquiry, converted) and returns its id.
+ * Every photo belongs to a project, so scripts make one before they upload.
+ */
+export async function makeProject(
+  client: Pick<Client, 'call'>,
+  name = 'Verify project',
+): Promise<string> {
+  const enquiry = await client.call('/enquiries', {
+    method: 'POST',
+    body: JSON.stringify({ name }),
+  });
+  if (enquiry.status !== 201) {
+    throw new Error(`logging the enquiry failed: ${enquiry.status} ${await enquiry.text()}`);
+  }
+  const { enquiry: made } = (await enquiry.json()) as { enquiry: { id: string } };
+  const converted = await client.call(`/enquiries/${made.id}/convert`, {
+    method: 'POST',
+    body: JSON.stringify({ projectName: name }),
+  });
+  if (converted.status !== 201) {
+    throw new Error(`making the project failed: ${converted.status} ${await converted.text()}`);
+  }
+  return ((await converted.json()) as { project: { id: string } }).project.id;
+}

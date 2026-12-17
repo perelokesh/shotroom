@@ -9,8 +9,11 @@ export interface AuthSettings {
   prisma: Db;
   /** At least 32 random characters. Signs the login cookies. */
   secret: string;
-  /** Where the web app runs, for example http://localhost:5173. */
-  webOrigin: string;
+  /**
+   * Where the web app runs (WEB_ORIGIN): the main address first, for example http://localhost:5173,
+   * then any studio addresses such as https://*.shootroom.app.
+   */
+  webOrigins: readonly [string, ...string[]];
   mailer: Mailer;
   /** Where problems sending mail are written down. A mail that fails must not fail the request. */
   log: (message: string, error: unknown) => void;
@@ -34,8 +37,10 @@ export function createAuth(settings: AuthSettings) {
   };
   return betterAuth({
     secret: settings.secret,
-    baseURL: `${settings.webOrigin}/api/auth`,
-    trustedOrigins: [settings.webOrigin],
+    // Links in account emails lead to the main address.
+    baseURL: `${settings.webOrigins[0]}/api/auth`,
+    // Better Auth reads "https://*.shootroom.app" as any one studio's address.
+    trustedOrigins: [...settings.webOrigins],
     database: prismaAdapter(settings.prisma, { provider: 'postgresql' }),
     emailAndPassword: {
       enabled: true,
@@ -58,8 +63,13 @@ export function createAuth(settings: AuthSettings) {
       expiresIn: 60 * 60 * 24 * 14, // stay signed in for 14 days
       updateAge: 60 * 60 * 24, // and refresh the cookie once a day
     },
-    // Our tables generate their own ids (uuid v7), so Better Auth should not invent them.
-    advanced: { database: { generateId: false } },
+    advanced: {
+      // Our tables generate their own ids (uuid v7), so Better Auth should not invent them.
+      database: { generateId: false },
+      // One cookie per address: no Domain attribute, so a login on rao.shootroom.app is never sent
+      // to another studio's address, nor to the main one. Galleries need no cookie at all.
+      crossSubDomainCookies: { enabled: false },
+    },
   });
 }
 

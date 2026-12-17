@@ -4,6 +4,10 @@ What changed in Shotroom, in words a studio understands. Newest first. Versionin
 
 ## [Unreleased]
 
+### Removed
+
+- iPhone picture files are no longer taken: uploads are RAW and JPEG only, as cameras save them. Such a file is refused with "Set your camera to save JPEG or RAW, then upload again." (ADR 0019).
+
 ### Added
 
 - Project foundations: the apps, shared packages, local database and photo storage, and automatic checks on every change. Nothing is released yet.
@@ -19,7 +23,6 @@ What changed in Shotroom, in words a studio understands. Newest first. Versionin
 - The client gallery shows photos in uneven columns, each at its own shape, in the studio's order from left to right. Photos in the grid are sharp on high-resolution screens, using a grid-sized image (1080 px) rather than the full preview, so galleries stay quick to load. Hovering a photo shows a heart and a download button (always shown on phones). A client's likes stay in their browser, and the studio sees the number of likes under Links.
 - Tags: select photos and choose Tag to put a word such as "ceremony" on them. Tags appear next to the filters with their counts, filter the library, and show in the photo view.
 - Clients: the first time someone likes or downloads in a gallery, it asks (once, and they may skip) for their name and, if they like, an email. The new Clients page lists everyone with their links, likes and downloads, and each link under Links shows who liked which photos and how many files they downloaded.
-- iPhone photos: HEIC and HEIF files can be uploaded, and get a preview, thumbnail and downloadable JPEG like any other photo.
 - Forgot your password: Sign in has a "Forgot password" link that emails a link to choose a new one (valid one hour, once). New accounts get an email to confirm their address. Locally, every email lands in Mailpit at http://localhost:8025.
 - Recently deleted: deleted photos stay for 30 days and can be restored, then their files are removed for good. Right after a delete, Undo brings them back.
 - The library loads a page at a time as you scroll, so a studio with tens of thousands of photos opens quickly. Select all still selects every photo of the filter.

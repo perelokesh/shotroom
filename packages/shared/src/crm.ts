@@ -122,7 +122,10 @@ export const projectSchema = z.object({
   status: projectStatusSchema,
   date: calendarDaySchema.nullable(),
   notes: z.string().nullable(),
-  client: projectClientSchema,
+  /** Null for a project with no client, such as "Imported photos". */
+  client: projectClientSchema.nullable(),
+  /** True for the studio's "Imported photos": the photos and links from before projects. */
+  isImported: z.boolean(),
   enquiryId: z.string().nullable(),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
@@ -181,6 +184,9 @@ const assignments = z
     'each photographer once',
   );
 
+/** The longest event, in days. Longer shoots are several events. */
+export const EVENT_MAX_DAYS = 14;
+
 const eventFields = {
   name: shortText(120),
   date: calendarDaySchema.nullable().optional(),
@@ -191,6 +197,8 @@ const eventFields = {
     .nullable()
     .optional()
     .or(z.literal('').transform(() => null)),
+  /** How many days in a row it runs, from `date`. */
+  days: z.number().int().min(1).max(EVENT_MAX_DAYS).optional(),
   location: optionalText(200),
   notes: optionalText(5000),
   photographers: assignments.optional(),
@@ -212,6 +220,7 @@ export const eventSchema = z.object({
   name: z.string(),
   date: calendarDaySchema.nullable(),
   startTime: z.string().nullable(),
+  days: z.number().int(),
   location: z.string().nullable(),
   notes: z.string().nullable(),
   photographers: z.array(
@@ -236,6 +245,12 @@ export const projectDetailSchema = projectSchema.extend({ events: z.array(eventS
 export type ProjectDetail = z.infer<typeof projectDetailSchema>;
 
 export const projectResponseSchema = z.object({ project: projectDetailSchema });
+/** A project with photos cannot be deleted. Move or delete the photos first, or archive it by status. */
+export const deleteProjectBlockedSchema = z.object({
+  error: z.string(),
+  photoCount: z.number().int().positive(),
+});
+export type DeleteProjectBlocked = z.infer<typeof deleteProjectBlockedSchema>;
 export type ProjectResponse = z.infer<typeof projectResponseSchema>;
 export const projectListResponseSchema = page(projectSchema);
 export type ProjectListResponse = z.infer<typeof projectListResponseSchema>;
@@ -248,10 +263,16 @@ export type ConvertEnquiryResponse = z.infer<typeof convertEnquiryResponseSchema
 
 // --- Photos ------------------------------------------------------------------------------------
 
-/** Puts a photo under one event of the studio, or (null) takes it out. */
-export const updateImageRequestSchema = z.object({ eventId: z.uuid().nullable() });
+/**
+ * Moves one photo to another project (`projectId`), puts it under an event (`eventId`), or both.
+ * The event must be one of the photo's project, after the move. Moving clears the event unless
+ * `eventId` is sent too. A photo in a share link of its project cannot leave it (409).
+ */
+export const updateImageRequestSchema = z
+  .object({ projectId: z.uuid().optional(), eventId: z.uuid().nullable().optional() })
+  .refine(changesSomething, CHANGE_NOTHING);
 export type UpdateImageRequest = z.infer<typeof updateImageRequestSchema>;
 export const updateImageResponseSchema = z.object({
-  image: z.object({ id: z.string(), eventId: z.string().nullable() }),
+  image: z.object({ id: z.string(), projectId: z.string(), eventId: z.string().nullable() }),
 });
 export type UpdateImageResponse = z.infer<typeof updateImageResponseSchema>;

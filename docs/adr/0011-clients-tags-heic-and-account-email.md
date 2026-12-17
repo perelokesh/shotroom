@@ -1,6 +1,6 @@
 # 11. Clients, tags, iPhone photos and account email
 
-Date: 2026-12-06. Status: accepted.
+Date: 2026-12-06. Status: accepted; the part on iPhone photos is superseded by ADR 19.
 
 ## Context
 

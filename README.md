@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/perelokesh/shotroom/actions/workflows/ci.yml/badge.svg)](https://github.com/perelokesh/shotroom/actions/workflows/ci.yml)
 
-Photo sharing and CRM for photographers. Studios upload RAW, JPEG and HEIC photos, tag them, and share them with clients through one private link. Originals are always kept exactly as uploaded.
+Photo sharing and CRM for photographers. Studios upload RAW and JPEG photos, tag them, and share them with clients through one private link. Originals are always kept exactly as uploaded.
 
 ## What is in the repository
 
@@ -37,7 +37,7 @@ pnpm dev                # api :3000, web :5173, landing :5174, worker
 pnpm db:seed            # optional: a demo studio with sample photos (sign-in in apps/api/scripts/seed-demo.ts)
 ```
 
-Open http://localhost:5173. It shows whether the database and storage are reachable, and lets you upload JPEG, HEIC and RAW photos. Create an account, name your studio, and the uploads belong to it. Photos get a preview and thumbnail a few seconds after upload; that is the worker's job, and it needs `perl` (already on macOS and most Linux). `pnpm verify:processing` checks it end to end while `pnpm dev` is running. Run `pnpm services:reset` and you must run `pnpm storage:setup` and `pnpm db:migrate` again.
+Open http://localhost:5173. It shows whether the database and storage are reachable, and lets you upload JPEG and RAW photos. Create an account, name your studio, and the uploads belong to it. Photos get a preview and thumbnail a few seconds after upload; that is the worker's job, and it needs `perl` (already on macOS and most Linux). `pnpm verify:processing` checks it end to end while `pnpm dev` is running. Run `pnpm services:reset` and you must run `pnpm storage:setup` and `pnpm db:migrate` again.
 
 ## Everyday commands
 

@@ -38,6 +38,8 @@ function photo(changes: Partial<LibraryPhoto> = {}): LibraryPhoto {
     problem: null,
     duplicateOf: null,
     tags: [],
+    project: { id: 'p1', name: 'Priya & Arjun' },
+    eventId: null,
     ...changes,
   };
 }
@@ -156,6 +158,7 @@ function upload(changes: Partial<LocalUpload> = {}): LocalUpload {
     kind: 'JPEG',
     status: 'uploading',
     loaded: 0,
+    project: { id: 'p1', name: 'Priya & Arjun' },
     ...changes,
   };
 }

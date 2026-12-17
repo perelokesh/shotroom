@@ -40,11 +40,13 @@ async function call<T>(client: Client, path: string, method = 'GET', body?: unkn
 }
 
 const folder = await mkdtemp(join(tmpdir(), 'shotroom-verify-crm-'));
-const prisma = createPrismaClient(env.DATABASE_URL);
+const prisma = createPrismaClient(env.DATABASE_URL).$unscoped(
+  'verify script: inspects rows of the studios it made, from outside the API',
+);
 
 try {
-  const alice = await signUpWithStudio(api, env.WEB_ORIGIN, 'verify-crm');
-  const bob = await signUpWithStudio(api, env.WEB_ORIGIN, 'verify-crm-other');
+  const alice = await signUpWithStudio(api, env.WEB_ORIGIN[0], 'verify-crm');
+  const bob = await signUpWithStudio(api, env.WEB_ORIGIN[0], 'verify-crm-other');
   const email = `couple-${Date.now()}@example.test`;
 
   // --- Alice's records ---
@@ -86,7 +88,7 @@ try {
   check(converted.enquiry.projectId === projectId, 'the enquiry points to its project');
   check(converted.project.enquiryId === enquiryId, 'the project points to its enquiry');
   check(
-    converted.project.client.id === existing.id,
+    converted.project.client?.id === existing.id,
     'the client with the same email in the studio is reused, not made again',
   );
   check(
@@ -113,6 +115,7 @@ try {
   check(
     fresh.status === 201 &&
       fresh.body.project.name === 'Meera, newborn' &&
+      fresh.body.project.client !== null &&
       fresh.body.project.client.id !== existing.id,
     'an enquiry with no email gets a new client, and the project the name given',
   );
@@ -138,12 +141,20 @@ try {
   const maker = createTestPhotoMaker();
   const path = join(folder, 'haldi.jpg');
   await maker.jpeg(path);
-  const imageId = await uploadSmallFile(alice, path);
+  const imageId = await uploadSmallFile(alice, path, projectId);
   const tagged = await call(alice, `/images/${imageId}`, 'PATCH', { eventId });
   check(tagged.status === 200, 'a photo is put under the event');
   check(
     (await prisma.image.findUniqueOrThrow({ where: { id: imageId } })).eventId === eventId,
     'the database has the photo under the event',
+  );
+  const projectPhotos = await call<{ items: { id: string }[] }>(
+    alice,
+    `/images?projectId=${projectId}`,
+  );
+  check(
+    projectPhotos.body.items.length === 1 && projectPhotos.body.items[0]?.id === imageId,
+    "the library filtered by project lists the project's photo",
   );
 
   // --- Bob tries everything of Alice's ---
@@ -172,6 +183,11 @@ try {
     ['delete the event', call(bob, `/events/${eventId}`, 'DELETE')],
     ['change the photographer', call(bob, `/team/${raviId}`, 'PATCH', { active: false })],
     ['move the photo', call(bob, `/images/${imageId}`, 'PATCH', { eventId: null })],
+    [
+      'move the photo into its project',
+      call(bob, `/images/${imageId}`, 'PATCH', { projectId: bobProjectId }),
+    ],
+    ['delete the project', call(bob, `/projects/${projectId}`, 'DELETE')],
   ];
   for (const [what, attempt] of attempts) {
     const { status } = await attempt;
@@ -182,6 +198,11 @@ try {
     call<{ items: { id: string }[] }>(bob, '/projects'),
     call<{ items: { id: string }[] }>(bob, '/team'),
   ]);
+  const bobsView = await call<{ items: { id: string }[] }>(bob, `/images?projectId=${projectId}`);
+  check(
+    bobsView.body.items.length === 0,
+    'another studio filtering by this project sees none of its photos',
+  );
   const seen = lists.flatMap((list) => list.body.items.map((item) => item.id));
   check(
     ![enquiryId, projectId, raviId].some((id) => seen.includes(id)),
@@ -195,6 +216,93 @@ try {
     eventId: bobOwnEvent.body.event.id,
   });
   check(cross.status === 400, "a photo cannot be put under another studio's event");
+  const bulkCross = await call<{ moved: number }>(alice, '/images/move', 'POST', {
+    imageIds: [imageId],
+    projectId: bobProjectId,
+  });
+  check(bulkCross.status === 404, "photos cannot be moved into another studio's project (404)");
+  const bobsBulk = await call<{ moved: number }>(bob, '/images/move', 'POST', {
+    imageIds: [imageId],
+    projectId: bobProjectId,
+  });
+  check(
+    bobsBulk.status === 200 &&
+      bobsBulk.body.moved === 0 &&
+      (await prisma.image.findUniqueOrThrow({ where: { id: imageId } })).projectId === projectId,
+    "another studio's move skips this studio's photo (moved 0, nothing changed)",
+  );
+
+  // --- Moving photos between projects ---
+  const meeraProjectId = fresh.body.project.id;
+  const notHere = await call(alice, `/images/${imageId}`, 'PATCH', {
+    projectId: meeraProjectId,
+    eventId,
+  });
+  check(notHere.status === 400, 'a photo cannot be put under an event of a project it is not in');
+  const link = await call<{ share: { id: string } }>(alice, '/shares', 'POST', {
+    projectId,
+    name: 'Haldi preview',
+    imageIds: [imageId],
+    expiresInDays: 30,
+    downloads: [],
+  });
+  check(link.status === 201, "a link is made from the project's photo");
+  const blocked = await call<{ links: string[] }>(alice, '/images/move', 'POST', {
+    imageIds: [imageId],
+    projectId: meeraProjectId,
+  });
+  check(
+    blocked.status === 409 && blocked.body.links.join() === 'Haldi preview',
+    'a photo in a link of its project cannot move (409, names the link)',
+  );
+  const stillBlocked = await call(alice, `/images/${imageId}`, 'PATCH', {
+    projectId: meeraProjectId,
+  });
+  check(stillBlocked.status === 409, 'nor one at a time (409)');
+  check(
+    (await prisma.image.findUniqueOrThrow({ where: { id: imageId } })).projectId === projectId,
+    'the refused move changed nothing',
+  );
+  await call(alice, `/shares/${link.body.share.id}/revoke`, 'POST');
+  const moved = await call<{ moved: number }>(alice, '/images/move', 'POST', {
+    imageIds: [imageId],
+    projectId: meeraProjectId,
+  });
+  const afterMove = await prisma.image.findUniqueOrThrow({ where: { id: imageId } });
+  check(
+    moved.status === 200 &&
+      moved.body.moved === 1 &&
+      afterMove.projectId === meeraProjectId &&
+      afterMove.eventId === null,
+    "once the link is off the photo moves, and leaves its old project's event",
+  );
+  const blockedDelete = await call<{ photoCount: number }>(
+    alice,
+    `/projects/${meeraProjectId}`,
+    'DELETE',
+  );
+  check(
+    blockedDelete.status === 409 && blockedDelete.body.photoCount === 1,
+    'a project with photos cannot be deleted (409, with the photo count)',
+  );
+  const back = await call<{ image: { projectId: string; eventId: string | null } }>(
+    alice,
+    `/images/${imageId}`,
+    'PATCH',
+    { projectId, eventId },
+  );
+  check(
+    back.status === 200 &&
+      back.body.image.projectId === projectId &&
+      back.body.image.eventId === eventId,
+    'a photo moves back and under an event of its new project in one change',
+  );
+  const emptied = await call(alice, `/projects/${meeraProjectId}`, 'DELETE');
+  check(emptied.status === 204, 'an empty project can be deleted (204)');
+  check(
+    (await call(alice, `/projects/${meeraProjectId}`)).status === 404,
+    'a deleted project is not found any more',
+  );
   check(bobEvent.status === 201, 'the other studio has its own team');
 
   const ravisNow = await prisma.photographer.findUniqueOrThrow({ where: { id: raviId } });

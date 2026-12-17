@@ -2,7 +2,6 @@ import { imageVersionKey, type UploadStorage } from '@shotroom/storage';
 import {
   IMAGE_LOOKUP_MAX,
   IMAGE_PAGE_SIZE,
-  UPLOAD_EXTENSIONS_LABEL,
   libraryViewSchema,
   md5Schema,
   UPLOAD_PART_SIZE,
@@ -14,6 +13,7 @@ import {
   tagNameSchema,
   uploadExtension,
   uploadKindFromFilename,
+  uploadRefusal,
   type CreateUploadResponse,
   type DeleteImagesResponse,
   type ImageListResponse,
@@ -92,10 +92,15 @@ export function registerUploadRoutes(
     if (!companyId) return reply;
 
     const body = createUploadRequestSchema.safeParse(request.body);
-    if (!body.success)
-      return fail(reply, 400, 'Send a file name and a size between 1 byte and 1 GiB.');
+    if (!body.success) {
+      return fail(reply, 400, 'Send the project, a file name and a size between 1 byte and 1 GiB.');
+    }
 
-    const { filename, bytes, firstPartMd5 } = body.data;
+    const { projectId, filename, bytes, firstPartMd5 } = body.data;
+    // Another studio's project, or a deleted one, is simply not found.
+    if (!(await repo.findProject(companyId, projectId))) {
+      return fail(reply, 404, 'Project not found. Choose another project.');
+    }
     if (deps.storageLimitBytes !== undefined) {
       const used = await repo.storageUsed(companyId);
       if (used + bytes > deps.storageLimitBytes) {
@@ -109,14 +114,16 @@ export function registerUploadRoutes(
     const kind = uploadKindFromFilename(filename);
     const extension = uploadExtension(filename);
     if (!kind || !extension) {
-      return fail(
-        reply,
-        400,
-        `This file type is not supported yet. Allowed: ${UPLOAD_EXTENSIONS_LABEL}.`,
-      );
+      // The same sentence the web app shows before sending anything.
+      return fail(reply, 400, uploadRefusal(filename) ?? 'This file type is not supported.');
     }
 
-    const imageId = await repo.createImage({ companyId, originalFilename: filename, kind });
+    const imageId = await repo.createImage({
+      companyId,
+      projectId,
+      originalFilename: filename,
+      kind,
+    });
     const storageKey = imageVersionKey(companyId, imageId, 'original', extension);
     const contentType = CONTENT_TYPES[kind];
 
@@ -127,7 +134,7 @@ export function registerUploadRoutes(
     } catch (error) {
       // If storage already started the upload, throw it away so no unused parts are left behind.
       if (uploadId) await storage.abort(storageKey, uploadId).catch(() => {});
-      await repo.finishUpload(imageId, 'FAILED').catch(() => {});
+      await repo.finishUpload(companyId, imageId, 'FAILED').catch(() => {});
       request.log.error({ err: error }, 'could not start upload');
       return fail(reply, 502, 'Storage is not available. Try again in a moment.');
     }
@@ -209,7 +216,7 @@ export function registerUploadRoutes(
       // The stored file must be exactly as large as the browser said. Otherwise something was cut off.
       const stored = await storage.size(record.storageKey);
       if (stored !== record.bytes) {
-        await repo.finishUpload(record.imageId, 'FAILED');
+        await repo.finishUpload(record.companyId, record.imageId, 'FAILED');
         return fail(
           reply,
           422,
@@ -217,9 +224,9 @@ export function registerUploadRoutes(
         );
       }
 
-      await repo.finishUpload(record.imageId, 'UPLOADED');
+      await repo.finishUpload(record.companyId, record.imageId, 'UPLOADED');
       // The upload is already safe. If the queue is down, the worker's sweep picks the photo up later.
-      await jobs.processImage(record.imageId).catch((error: unknown) => {
+      await jobs.processImage(record.companyId, record.imageId).catch((error: unknown) => {
         request.log.error({ err: error }, 'could not queue the photo for processing');
       });
       return { imageId: record.imageId, status: 'UPLOADED' as const };
@@ -235,52 +242,57 @@ export function registerUploadRoutes(
     await storage.abort(record.storageKey, record.uploadId).catch((error: unknown) => {
       request.log.warn({ err: error }, 'could not abort upload in storage');
     });
-    await repo.finishUpload(record.imageId, 'FAILED');
+    await repo.finishUpload(record.companyId, record.imageId, 'FAILED');
     return reply.code(204).send();
   });
 
   /**
    * The library, a page at a time: ?view=all|processing|attention|deleted&cursor=...
+   * Add &projectId=<id> for only the photos of one project; the counts are then that project's.
    * Or, with ?ids=a,b,c, just those photos (how the page follows photos the worker is preparing,
    * without signing every thumbnail of the library again).
    */
-  app.get<{ Querystring: { view?: string; cursor?: string; ids?: string; tag?: string } }>(
-    '/images',
-    async (request, reply): Promise<ImageListResponse | FastifyReply> => {
-      const companyId = await guard(request, reply);
-      if (!companyId) return reply;
-      const { ids, cursor } = request.query;
-      const view = libraryViewSchema.safeParse(request.query.view ?? 'all');
-      if (!view.success) return fail(reply, 400, 'Choose all, processing, attention or deleted.');
-      const after = cursor ? decodeCursor(cursor) : null;
-      if (cursor && !after) return fail(reply, 400, 'That page does not exist. Reload the page.');
-      const tag = request.query.tag ? tagNameSchema.safeParse(request.query.tag) : null;
-      if (tag && !tag.success) return fail(reply, 400, 'Tags are 1 to 40 characters long.');
+  app.get<{
+    Querystring: { view?: string; cursor?: string; ids?: string; tag?: string; projectId?: string };
+  }>('/images', async (request, reply): Promise<ImageListResponse | FastifyReply> => {
+    const companyId = await guard(request, reply);
+    if (!companyId) return reply;
+    const { ids, cursor } = request.query;
+    const view = libraryViewSchema.safeParse(request.query.view ?? 'all');
+    if (!view.success) return fail(reply, 400, 'Choose all, processing, attention or deleted.');
+    const after = cursor ? decodeCursor(cursor) : null;
+    if (cursor && !after) return fail(reply, 400, 'That page does not exist. Reload the page.');
+    const tag = request.query.tag ? tagNameSchema.safeParse(request.query.tag) : null;
+    if (tag && !tag.success) return fail(reply, 400, 'Tags are 1 to 40 characters long.');
+    const { projectId } = request.query;
+    if (projectId !== undefined && !UUID.test(projectId)) {
+      return fail(reply, 400, 'That project does not exist.');
+    }
 
-      let rows: ImageRow[];
-      let next = null;
-      if (ids !== undefined) {
-        const wanted = [...new Set(ids.split(',').filter((id) => UUID.test(id)))];
-        if (wanted.length > IMAGE_LOOKUP_MAX) {
-          return fail(reply, 400, `Ask for at most ${IMAGE_LOOKUP_MAX} photos at a time.`);
-        }
-        rows = wanted.length > 0 ? await repo.findByIds(companyId, wanted) : [];
-      } else {
-        ({ rows, next } = await repo.list({
-          companyId,
-          view: view.data,
-          tag: tag?.data ?? null,
-          after,
-          limit: IMAGE_PAGE_SIZE,
-        }));
+    let rows: ImageRow[];
+    let next = null;
+    if (ids !== undefined) {
+      const wanted = [...new Set(ids.split(',').filter((id) => UUID.test(id)))];
+      if (wanted.length > IMAGE_LOOKUP_MAX) {
+        return fail(reply, 400, `Ask for at most ${IMAGE_LOOKUP_MAX} photos at a time.`);
       }
-      const [items, counts] = await Promise.all([
-        Promise.all(rows.map((row) => toSummary(row, storage))),
-        repo.counts(companyId),
-      ]);
-      return { items, nextCursor: next ? encodeCursor(next) : null, counts };
-    },
-  );
+      rows = wanted.length > 0 ? await repo.findByIds(companyId, wanted) : [];
+    } else {
+      ({ rows, next } = await repo.list({
+        companyId,
+        view: view.data,
+        tag: tag?.data ?? null,
+        ...(projectId ? { projectId } : {}),
+        after,
+        limit: IMAGE_PAGE_SIZE,
+      }));
+    }
+    const [items, counts] = await Promise.all([
+      Promise.all(rows.map((row) => toSummary(row, storage))),
+      repo.counts(companyId, ids === undefined ? (projectId ?? null) : null),
+    ]);
+    return { items, nextCursor: next ? encodeCursor(next) : null, counts };
+  });
 
   app.get('/tags', async (request, reply): Promise<TagListResponse | FastifyReply> => {
     const companyId = await guard(request, reply);
@@ -350,7 +362,6 @@ export function registerUploadRoutes(
 
 const CONTENT_TYPES = {
   JPEG: 'image/jpeg',
-  HEIC: 'image/heic',
   RAW: 'application/octet-stream',
 } as const;
 
@@ -388,5 +399,7 @@ async function toSummary(row: ImageRow, storage: UploadStorage): Promise<Library
     problem: row.processingError,
     duplicateOf: row.duplicateOf,
     tags: row.tags,
+    project: row.project,
+    eventId: row.eventId,
   };
 }

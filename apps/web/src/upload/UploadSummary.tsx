@@ -11,6 +11,7 @@ export interface SkippedFile {
  */
 export function UploadSummary({
   totals,
+  projects = [],
   skipped,
   onRetryFailed,
   onRemoveFailed,
@@ -18,6 +19,8 @@ export function UploadSummary({
   onDismiss,
 }: {
   totals: UploadTotals;
+  /** The projects this batch goes into, by name. Usually one. */
+  projects?: string[];
   skipped: SkippedFile[];
   onRetryFailed: () => void;
   onRemoveFailed: () => void;
@@ -27,6 +30,12 @@ export function UploadSummary({
   const { total, done, failed, active, percent } = totals;
   if (total === 0 && skipped.length === 0) return null;
   const finished = total > 0 && active === 0;
+  const into =
+    projects.length === 1
+      ? ` to ${projects[0]}`
+      : projects.length > 1
+        ? ` to ${projects.length} projects`
+        : '';
 
   return (
     <div className="upload-summary">
@@ -36,9 +45,9 @@ export function UploadSummary({
           <span role="status">
             {finished
               ? failed === 0
-                ? `All ${total} uploaded`
-                : `${done} of ${total} uploaded · ${failed} failed`
-              : `Uploading ${done} of ${total}${failed > 0 ? ` · ${failed} failed` : ''}`}
+                ? `All ${total} uploaded${into}`
+                : `${done} of ${total} uploaded${into} · ${failed} failed`
+              : `Uploading ${done} of ${total}${into}${failed > 0 ? ` · ${failed} failed` : ''}`}
           </span>
           {!finished && <span className="upload-summary-percent">{percent}%</span>}
           <span className="upload-summary-actions">

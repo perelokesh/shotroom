@@ -5,6 +5,7 @@ import {
   GetObjectCommand,
   HeadObjectCommand,
   ListPartsCommand,
+  PutObjectCommand,
   PutBucketCorsCommand,
   PutBucketLifecycleConfigurationCommand,
   UploadPartCommand,
@@ -44,6 +45,11 @@ export interface UploadStorage {
   abort(key: string, uploadId: string): Promise<void>;
   /** Size of the stored file in bytes, or null when it does not exist. */
   size(key: string): Promise<number | null>;
+  /**
+   * A temporary address the browser PUTs one small file to (a studio logo). The type and the exact
+   * size are signed into it: storage refuses a different type or a file of another length.
+   */
+  signPut(key: string, contentType: string, bytes: number): Promise<string>;
   /**
    * A temporary address the browser can show or download a stored file from. With `saveAs`, the
    * browser saves the file under that name instead of showing it.
@@ -141,6 +147,19 @@ export function createUploadStorage(options: UploadStorageOptions): UploadStorag
           ...(saveAs ? { ResponseContentDisposition: attachment(saveAs) } : {}),
         }),
         { expiresIn },
+      );
+    },
+
+    signPut(key, contentType, bytes) {
+      return getSignedUrl(
+        signingClient,
+        new PutObjectCommand({
+          Bucket: bucket,
+          Key: key,
+          ContentType: contentType,
+          ContentLength: bytes,
+        }),
+        { expiresIn: 15 * 60, signableHeaders: new Set(['content-type', 'content-length']) },
       );
     },
 

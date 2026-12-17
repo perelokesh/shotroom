@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { HEIC_EXTENSIONS, JPEG_EXTENSIONS, RAW_EXTENSIONS } from './image-files';
+import {
+  JPEG_EXTENSIONS,
+  PHONE_FORMAT_EXTENSIONS,
+  PHONE_FORMAT_REFUSAL,
+  RAW_EXTENSIONS,
+} from './image-files';
 
 /** Every part except the last is exactly this size. S3 and R2 require at least 5 MiB per part. */
 export const UPLOAD_PART_SIZE = 32 * 1024 * 1024;
@@ -7,14 +12,10 @@ export const UPLOAD_PART_SIZE = 32 * 1024 * 1024;
 /** The largest file accepted: about three times the biggest file a studio is expected to send. */
 export const UPLOAD_MAX_FILE_BYTES = 1024 * 1024 * 1024;
 
-/** File extensions that can be uploaded. */
-export const UPLOAD_EXTENSIONS = [
-  ...JPEG_EXTENSIONS,
-  ...HEIC_EXTENSIONS,
-  ...RAW_EXTENSIONS,
-] as const;
+/** File extensions that can be uploaded: JPEG and RAW only (ADR 0019). */
+export const UPLOAD_EXTENSIONS = [...JPEG_EXTENSIONS, ...RAW_EXTENSIONS] as const;
 
-export const imageKindSchema = z.enum(['RAW', 'JPEG', 'HEIC']);
+export const imageKindSchema = z.enum(['RAW', 'JPEG']);
 export type UploadImageKind = z.infer<typeof imageKindSchema>;
 
 /** Decides the kind of a file from its name. Returns null when the file cannot be uploaded. */
@@ -22,8 +23,21 @@ export function uploadKindFromFilename(filename: string): UploadImageKind | null
   const extension = uploadExtension(filename);
   if (extension === null) return null;
   if ((JPEG_EXTENSIONS as readonly string[]).includes(extension)) return 'JPEG';
-  if ((HEIC_EXTENSIONS as readonly string[]).includes(extension)) return 'HEIC';
   return 'RAW';
+}
+
+/**
+ * Why a file cannot be uploaded, in a sentence, or null when it can (as far as its name goes). The
+ * web app shows it before sending anything; the API answers with the same words.
+ */
+export function uploadRefusal(filename: string): string | null {
+  if (uploadKindFromFilename(filename)) return null;
+  const dot = filename.lastIndexOf('.');
+  const extension = dot < 0 ? '' : filename.slice(dot + 1).toLowerCase();
+  if ((PHONE_FORMAT_EXTENSIONS as readonly string[]).includes(extension)) {
+    return PHONE_FORMAT_REFUSAL;
+  }
+  return `This file type is not supported. Upload JPEG or RAW files (${UPLOAD_EXTENSIONS_LABEL}).`;
 }
 
 /** The lower-case extension of an uploadable file, or null. */
@@ -48,6 +62,8 @@ export const UPLOAD_EXTENSIONS_LABEL = UPLOAD_EXTENSIONS.map((extension) => `.${
 export const md5Schema = z.string().regex(/^[A-Za-z0-9+/]{22}==$/);
 
 export const createUploadRequestSchema = z.object({
+  /** The project the photo belongs to. Every photo belongs to one. */
+  projectId: z.uuid(),
   filename: z.string().trim().min(1).max(255),
   bytes: z.number().int().positive().max(UPLOAD_MAX_FILE_BYTES),
   /**
@@ -116,6 +132,10 @@ export const imageSummarySchema = z.object({
   duplicateOf: z.object({ id: z.string(), originalFilename: z.string() }).nullable(),
   /** The studio's tags on this photo, in alphabetical order. */
   tags: z.array(z.string()),
+  /** The project the photo belongs to. */
+  project: z.object({ id: z.string(), name: z.string() }),
+  /** The event of that project it was taken at, or null when not sorted yet. */
+  eventId: z.string().nullable(),
 });
 export type ImageSummary = z.infer<typeof imageSummarySchema>;
 
@@ -147,6 +167,23 @@ export const imageListResponseSchema = z.object({
 });
 export type ImageListResponse = z.infer<typeof imageListResponseSchema>;
 export type LibraryPhoto = ImageListResponse['items'][number];
+
+/** The most photos one move may name. The web app sends larger selections in steps. */
+export const MOVE_IMAGES_MAX = 500;
+
+/**
+ * Moves photos to another project. Their event is cleared, unless `eventId` names an event of that
+ * project. A photo in a share link of its project cannot leave it (the answer is 409 and names the
+ * links). Ids the studio does not own are ignored.
+ */
+export const moveImagesRequestSchema = z.object({
+  imageIds: z.array(z.uuid()).min(1).max(MOVE_IMAGES_MAX),
+  projectId: z.uuid(),
+  eventId: z.uuid().nullable().optional(),
+});
+export type MoveImagesRequest = z.infer<typeof moveImagesRequestSchema>;
+export const moveImagesResponseSchema = z.object({ moved: z.number().int().nonnegative() });
+export type MoveImagesResponse = z.infer<typeof moveImagesResponseSchema>;
 
 /** The most photos one look-up by id may name (used to follow photos the worker is preparing). */
 export const IMAGE_LOOKUP_MAX = 100;

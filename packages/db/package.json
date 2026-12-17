@@ -14,10 +14,13 @@
     "studio": "prisma studio",
     "postinstall": "prisma generate",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "verify:migration": "tsx scripts/verify-migration.ts"
   },
   "devDependencies": {
     "@types/node": "catalog:",
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.1",
     "prisma": "7.10.1",
     "tsx": "^4.23.15",
     "typescript": "catalog:",

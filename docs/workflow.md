@@ -32,7 +32,7 @@ If you cannot explain a change in one sentence, do not merge it yet. That applie
 ## Branches (Now)
 
 - `main` is the only long-lived branch and it always works. There is no `develop` branch.
-- Name branches `type/short-description`: `feat/share-link-expiry`, `fix/heic-preview`, `chore/update-deps`, `docs/environments`.
+- Name branches `type/short-description`: `feat/share-link-expiry`, `fix/raw-preview`, `chore/update-deps`, `docs/environments`.
 - A branch lives a few days at most. Merge small and often.
 - Never push to `main` directly. Once the branch rule exists (see `docs/ci.md`), GitHub enforces this.
 

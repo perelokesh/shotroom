@@ -47,7 +47,15 @@ describe('getMe', () => {
   it('returns the person and studio', async () => {
     const me = {
       user: { id: 'u1', name: 'Ana', email: 'ana@example.test' },
-      studio: { id: 's1', name: 'Ana Studio', role: 'OWNER' },
+      studio: {
+        id: 's1',
+        name: 'Ana Studio',
+        role: 'OWNER',
+        slug: 'ana-studio',
+        displayName: 'Ana Studio',
+        logoUrl: null,
+        accentColor: null,
+      },
     };
     respond(200, me);
     await expect(getMe()).resolves.toEqual(me);

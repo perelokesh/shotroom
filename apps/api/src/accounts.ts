@@ -1,7 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import type { Db } from '@shotroom/db';
 import {
+  SLUG_MAX_LENGTH,
+  SLUG_MIN_LENGTH,
   createStudioRequestSchema,
+  isReservedSlug,
   type CreateStudioResponse,
   type MeResponse,
   type Studio,
@@ -24,12 +27,33 @@ export interface AuthPort {
   getSession: (headers: Headers) => Promise<Session | null>;
 }
 
+/** A studio as the database has it: the logo is a storage key, signed only when a page needs it. */
+export type StudioRecord = Omit<Studio, 'logoUrl'> & { logoKey: string | null };
+
 /** Studios and who belongs to them. */
 export interface StudioRepo {
   /** The studio this user works in, or null if they have not created one. */
-  findForUser: (userId: string) => Promise<Studio | null>;
-  /** Creates a studio with this user as its owner. Returns null if the user already has one. */
-  create: (userId: string, name: string) => Promise<Studio | null>;
+  findForUser: (userId: string) => Promise<StudioRecord | null>;
+  /**
+   * Creates a studio, its profile, and this user as its owner. `slug` is the address the person asked
+   * for (already checked against the reserved list), or null to make one from the name.
+   */
+  create: (
+    userId: string,
+    name: string,
+    slug: string | null,
+  ) => Promise<StudioRecord | 'has-studio' | 'slug-taken'>;
+}
+
+/**
+ * The addresses to try for a studio that did not ask for one: its name, then its name with a random
+ * suffix (always free in practice). Reserved and too-short names go straight to the suffix.
+ */
+export function slugCandidates(name: string): string[] {
+  const base = slugify(name);
+  const suffixed = `${base.slice(0, SLUG_MAX_LENGTH - 7).replace(/-+$/g, '')}-${randomBytes(3).toString('hex')}`;
+  const plain = base.length >= SLUG_MIN_LENGTH && !isReservedSlug(base) ? [base] : [];
+  return [...plain, suffixed];
 }
 
 /** "Rao & Sons Photography" becomes "rao-sons-photography". */
@@ -46,30 +70,63 @@ export function slugify(name: string): string {
 }
 
 export function createPrismaStudioRepo(prisma: Db): StudioRepo {
+  // Finding a login's studio is how tenancy starts, so it cannot be scoped to a studio yet.
+  const tenancy = prisma.$unscoped('resolving tenancy: the studio of a signed-in user');
   return {
     async findForUser(userId) {
-      const membership = await prisma.membership.findFirst({
+      const membership = await tenancy.membership.findFirst({
         where: { userId, company: { deletedAt: null } },
         orderBy: { createdAt: 'asc' },
-        include: { company: true },
+        include: { company: { include: { profile: true } } },
       });
       if (!membership) return null;
-      return { id: membership.company.id, name: membership.company.name, role: membership.role };
+      const { company } = membership;
+      return {
+        id: company.id,
+        name: company.name,
+        role: membership.role,
+        slug: company.slug,
+        displayName: company.profile?.displayName ?? company.name,
+        logoKey: company.profile?.logoKey ?? null,
+        // The owner's accent, or else the one suggested from the logo.
+        accentColor: company.profile?.accentColor ?? company.profile?.suggestedAccent ?? null,
+      };
     },
 
-    async create(userId, name) {
-      // A random suffix keeps the slug unique even when two studios share a name.
-      const slug = `${slugify(name)}-${randomBytes(3).toString('hex')}`;
-      return prisma.$transaction(async (tx) => {
+    async create(userId, name, requested) {
+      return tenancy.$transaction(async (tx) => {
         // Lock the user row so two clicks at the same moment cannot create two studios.
         await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR UPDATE`;
         const existing = await tx.membership.findFirst({ where: { userId } });
-        if (existing) return null;
+        if (existing) return 'has-studio' as const;
+        let slug: string | null = null;
+        for (const candidate of requested ? [requested] : slugCandidates(name)) {
+          // Deleted studios keep their address: a restored studio's links must still work.
+          const taken = await tx.$queryRaw<{ id: string }[]>`
+            SELECT "id" FROM "Company" WHERE "slug" = ${candidate}`;
+          if (taken.length === 0) {
+            slug = candidate;
+            break;
+          }
+        }
+        if (!slug) return 'slug-taken' as const;
         const company = await tx.company.create({ data: { name, slug } });
+        const owner = await tx.user.findUnique({ where: { id: userId }, select: { email: true } });
+        await tx.studioProfile.create({
+          data: { companyId: company.id, displayName: name, contactEmail: owner?.email ?? null },
+        });
         await tx.membership.create({
           data: { userId, companyId: company.id, role: 'OWNER' },
         });
-        return { id: company.id, name: company.name, role: 'OWNER' as const };
+        return {
+          id: company.id,
+          name: company.name,
+          role: 'OWNER' as const,
+          slug,
+          displayName: name,
+          logoKey: null,
+          accentColor: null,
+        };
       });
     },
   };
@@ -78,6 +135,17 @@ export function createPrismaStudioRepo(prisma: Db): StudioRepo {
 export interface AccountDeps {
   auth: AuthPort;
   studios: StudioRepo;
+  /** Signs a logo's storage key for the browser. Left out (tests): no logo address. */
+  signLogo?: (key: string) => Promise<string>;
+}
+
+/** The studio as the browser gets it: the logo key becomes a signed address. */
+export async function toStudio(record: StudioRecord, deps: AccountDeps): Promise<Studio> {
+  const { logoKey, ...studio } = record;
+  return {
+    ...studio,
+    logoUrl: logoKey && deps.signLogo ? await deps.signLogo(logoKey) : null,
+  };
 }
 
 /** Answers "which studio is this request for?", or sends 401 (not signed in) or 403 (no studio yet). */
@@ -146,7 +214,7 @@ export function registerAccountRoutes(app: FastifyInstance, deps: AccountDeps) {
     const studio = await deps.studios.findForUser(session.userId);
     return {
       user: { id: session.userId, name: session.name, email: session.email },
-      studio,
+      studio: studio ? await toStudio(studio, deps) : null,
     };
   });
 
@@ -154,9 +222,22 @@ export function registerAccountRoutes(app: FastifyInstance, deps: AccountDeps) {
     const session = await deps.auth.getSession(toHeaders(request));
     if (!session) return fail(reply, 401, 'Sign in to continue.');
     const body = createStudioRequestSchema.safeParse(request.body);
-    if (!body.success) return fail(reply, 400, 'Give your studio a name of 2 to 80 characters.');
-    const studio = await deps.studios.create(session.userId, body.data.name);
-    if (!studio) return fail(reply, 409, 'You already have a studio.');
-    return reply.code(201).send({ studio });
+    if (!body.success) {
+      return fail(
+        reply,
+        400,
+        'Give your studio a name of 2 to 80 characters, and an address of 3 to 40 lower-case letters, digits and hyphens.',
+      );
+    }
+    const { name, slug } = body.data;
+    if (slug && isReservedSlug(slug)) {
+      return fail(reply, 400, `The address "${slug}" is reserved. Choose another.`);
+    }
+    const created = await deps.studios.create(session.userId, name, slug ?? null);
+    if (created === 'has-studio') return fail(reply, 409, 'You already have a studio.');
+    if (created === 'slug-taken') {
+      return fail(reply, 409, `The address "${slug}" is taken. Choose another.`);
+    }
+    return reply.code(201).send({ studio: await toStudio(created, deps) });
   });
 }

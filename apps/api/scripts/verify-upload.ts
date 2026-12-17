@@ -12,12 +12,13 @@ import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { loadEnv } from '@shotroom/config';
 import { createPrismaClient } from '@shotroom/db';
 import { createStorageClient } from '@shotroom/storage';
-import { signUpWithStudio } from './signed-in-client';
+import { makeProject, signUpWithStudio } from './signed-in-client';
 import { md5 } from './upload-small';
 
 const env = loadEnv();
 const api = `http://localhost:${env.API_PORT}`;
-const me = await signUpWithStudio(api, env.WEB_ORIGIN, 'verify-upload');
+const me = await signUpWithStudio(api, env.WEB_ORIGIN[0], 'verify-upload');
+const projectId = await makeProject(me);
 let failed = false;
 function step(ok: boolean, message: string) {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${message}`);
@@ -58,11 +59,24 @@ const storage = createStorageClient({
 });
 
 try {
+  // RAW and JPEG only (ADR 0019): a phone picture is refused before anything is stored.
+  const phone = await me.call(`/uploads`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ projectId, filename: 'IMG_0001.HEIC', bytes: 1024 }),
+  });
+  const phoneError = ((await phone.json()) as { error?: string }).error;
+  step(
+    phone.status === 400 &&
+      phoneError === 'Set your camera to save JPEG or RAW, then upload again.',
+    `API refuses a .heic file: ${phone.status} "${phoneError}"`,
+  );
+
   const plan = await json<{ imageId: string; partSize: number; partCount: number }>(
     await me.call(`/uploads`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ filename, bytes: size }),
+      body: JSON.stringify({ projectId, filename, bytes: size }),
     }),
   );
   step(true, `API started the upload in ${plan.partCount} part(s) of up to ${plan.partSize} bytes`);
@@ -162,7 +176,9 @@ try {
 
 /** Looks up where the API stored the original. */
 async function findKey(imageId: string): Promise<string> {
-  const prisma = createPrismaClient(env.DATABASE_URL);
+  const prisma = createPrismaClient(env.DATABASE_URL).$unscoped(
+    'verify script: inspects rows of the studio it made, from outside the API',
+  );
   try {
     const version = await prisma.imageVersion.findFirstOrThrow({
       where: { imageId, kind: 'ORIGINAL' },

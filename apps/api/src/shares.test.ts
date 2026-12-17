@@ -10,14 +10,33 @@ import { createShareTokens } from './share-tokens';
 import type { DownloadSource, ShareRepo, ShareRow } from './shares';
 import { fakeAccounts } from './test-doubles';
 
-const env = { NODE_ENV: 'test' as const, WEB_ORIGIN: 'http://localhost:5173' };
+const env = {
+  NODE_ENV: 'test' as const,
+  // The main address, and each studio's own address under it.
+  WEB_ORIGIN: ['http://localhost:5173', 'http://*.localhost:5173'] as [string, string],
+};
+/** Each fake studio's address: alice-studio.localhost:5173 and /g/alice-studio. */
+const SLUGS: Record<string, string> = {
+  'studio-alice': 'alice-studio',
+  'studio-bob': 'bob-studio',
+};
 const ok = async () => {};
 const tokens = createShareTokens('a-secret-of-at-least-thirty-two-characters!!');
 const START = new Date('2026-12-05T10:00:00Z');
 
+/** Projects of the test studios. alice has two. */
+const PROJECTS = [
+  { id: '0198f0e0-1234-7abc-8def-0000000000a1', name: 'Priya & Arjun', companyId: 'studio-alice' },
+  { id: '0198f0e0-1234-7abc-8def-0000000000a2', name: 'Newborn', companyId: 'studio-alice' },
+  { id: '0198f0e0-1234-7abc-8def-0000000000b1', name: 'Bob wedding', companyId: 'studio-bob' },
+] as const;
+const [WEDDING, NEWBORN, BOBS] = PROJECTS;
+const projectOf = (companyId: string) => (companyId === 'studio-bob' ? BOBS : WEDDING);
+
 interface Photo {
   id: string;
   companyId: string;
+  projectId: string;
   filename: string;
   deleted: boolean;
   status: 'UPLOADING' | 'UPLOADED' | 'FAILED';
@@ -40,20 +59,37 @@ function memoryShares(photos: Photo[], database: { now: Date }) {
     !!photo && photo.companyId === companyId && !photo.deleted && photo.status === 'UPLOADED';
   const byId = (id: string) => photos.find((photo) => photo.id === id);
   const source = (photo: Photo): DownloadSource => ({
+    companyId: photo.companyId,
     imageId: photo.id,
     filename: photo.filename,
     originalKey: `orig/${photo.id}`,
     canMakeCopies: photo.hasPreview,
     copies: photo.copies,
   });
+  // Like the tenant guard: a client's queries load the link by its id and its studio together.
+  const scoped = ({ companyId, shareLinkId }: { companyId: string; shareLinkId: string }) => {
+    const link = links.get(shareLinkId);
+    return link && link.companyId === companyId ? link : undefined;
+  };
+  const projectFor = (companyId: string, projectId: string) =>
+    PROJECTS.find((project) => project.id === projectId && project.companyId === companyId);
   const repo: ShareRepo = {
-    create: async ({ companyId, name, imageIds, expiresAt, downloads }) => {
-      const ids = [...new Set(imageIds)].filter((id) => usable(byId(id), companyId));
-      if (ids.length === 0) return null;
+    create: async ({ companyId, projectId, name, imageIds, expiresAt, downloads }) => {
+      const project = projectFor(companyId, projectId);
+      if (!project) return { kind: 'missing-project' };
+      const wanted = [...new Set(imageIds)];
+      const outside = wanted.find((id) => {
+        const found = byId(id);
+        return !found || found.companyId !== companyId || found.projectId !== projectId;
+      });
+      if (outside) return { kind: 'outside-project', imageId: outside };
+      const ids = wanted.filter((id) => usable(byId(id), companyId));
+      if (ids.length === 0) return { kind: 'nothing-shareable' };
       const row = {
         id: randomUUID(),
         companyId,
         name,
+        project: { id: project.id, name: project.name },
         imageIds: ids,
         photoCount: ids.length,
         likeCount: 0,
@@ -64,7 +100,7 @@ function memoryShares(photos: Photo[], database: { now: Date }) {
         revokedAt: null,
       };
       links.set(row.id, row);
-      return row;
+      return { kind: 'created', row };
     },
     list: async (companyId) =>
       [...links.values()]
@@ -80,9 +116,16 @@ function memoryShares(photos: Photo[], database: { now: Date }) {
       link.revokedAt = START;
       return true;
     },
-    update: async ({ companyId, shareLinkId, expiresInDays, downloads }) => {
+    update: async ({ companyId, shareLinkId, projectId, expiresInDays, downloads }) => {
       const link = links.get(shareLinkId);
-      if (!link || link.companyId !== companyId || link.revokedAt) return null;
+      if (!link || link.companyId !== companyId || link.revokedAt) return { kind: 'missing' };
+      if (projectId !== link.project.id) {
+        const project = projectFor(companyId, projectId);
+        if (!project) return { kind: 'missing-project' };
+        const outside = link.imageIds.find((id) => byId(id)?.projectId !== projectId);
+        if (outside) return { kind: 'outside-project', imageId: outside };
+        link.project = { id: project.id, name: project.name };
+      }
       if (downloads !== undefined) link.downloads = downloads;
       if (expiresInDays !== undefined) {
         link.expiresAt =
@@ -90,14 +133,17 @@ function memoryShares(photos: Photo[], database: { now: Date }) {
             ? null
             : new Date(database.now.getTime() + expiresInDays * 24 * 60 * 60 * 1000);
       }
-      return link;
+      return { kind: 'updated', row: link };
     },
     findLink: async (id) => {
       const link = links.get(id);
-      return link ? { ...link, checkedAt: database.now } : null;
+      return link
+        ? { ...link, studioSlug: SLUGS[link.companyId] ?? 'unknown', checkedAt: database.now }
+        : null;
     },
-    setLike: async ({ shareLinkId, imageId, visitorId, liked }) => {
-      const link = links.get(shareLinkId);
+    setLike: async (open, { imageId, visitorId, liked }) => {
+      const { shareLinkId } = open;
+      const link = scoped(open);
       if (!link || !link.imageIds.includes(imageId) || !usable(byId(imageId), link.companyId)) {
         return false;
       }
@@ -106,12 +152,20 @@ function memoryShares(photos: Photo[], database: { now: Date }) {
       else likes.delete(key);
       return true;
     },
-    gallery: async (id, visitorId) => {
-      const link = links.get(id);
+    gallery: async (open, visitorId) => {
+      const id = open.shareLinkId;
+      const link = scoped(open);
       if (!link) return null;
       return {
         name: link.name,
         studioName: `${link.companyId} name`,
+        studio: {
+          slug: SLUGS[link.companyId] ?? 'unknown',
+          displayName: `${link.companyId} name`,
+          tagline: 'Weddings across Karnataka',
+          accentColor: '#1F4E79',
+          logoKey: `brand/${link.companyId}/logo.webp`,
+        },
         expiresAt: link.expiresAt,
         revokedAt: link.revokedAt,
         downloads: link.downloads,
@@ -134,8 +188,8 @@ function memoryShares(photos: Photo[], database: { now: Date }) {
         visitorName: (visitorId && people.get(visitorId)?.name) || null,
       };
     },
-    findSharedImage: async (id, imageId) => {
-      const link = links.get(id);
+    findSharedImage: async (open, imageId) => {
+      const link = scoped(open);
       const photo = byId(imageId);
       if (!link || !link.imageIds.includes(imageId) || !usable(photo, link.companyId)) return null;
       return source(photo);
@@ -144,10 +198,10 @@ function memoryShares(photos: Photo[], database: { now: Date }) {
       const photo = byId(imageId);
       return usable(photo, companyId) ? source(photo) : null;
     },
-    identify: async ({ visitorId, name, email }) => {
+    identify: async (_open, { visitorId, name, email }) => {
       people.set(visitorId, { name, email: email ?? null });
     },
-    recordDownload: async ({ shareLinkId, imageId, visitorId }) => {
+    recordDownload: async ({ shareLinkId }, { imageId, visitorId }) => {
       downloaded.push({ shareLinkId, imageId, visitorId });
     },
     activity: async (companyId, shareLinkId) => {
@@ -185,9 +239,11 @@ function memoryShares(photos: Photo[], database: { now: Date }) {
 }
 
 function photo(changes: Partial<Photo> = {}): Photo {
+  const companyId = changes.companyId ?? 'studio-alice';
   return {
     id: randomUUID(),
-    companyId: 'studio-alice',
+    companyId,
+    projectId: projectOf(companyId).id,
     filename: 'IMG_0412.CR3',
     deleted: false,
     status: 'UPLOADED',
@@ -223,9 +279,10 @@ function setup(
   } as UploadStorage;
   const jobs: JobQueue = {
     processImage: async () => {},
-    makeCopy: async (imageId, kind) => {
+    makeCopy: async (_companyId, imageId, kind) => {
       copies.push(`${kind} ${imageId}`);
     },
+    processLogo: async () => {},
     ...options.jobs,
   };
   app = buildApp({
@@ -239,6 +296,25 @@ function setup(
       storage,
       jobs,
       now: () => clock.now,
+      profiles: {
+        findBySlug: async (slug) => {
+          const companyId = Object.keys(SLUGS).find((id) => SLUGS[id] === slug);
+          return companyId
+            ? {
+                slug,
+                displayName: `${companyId} name`,
+                tagline: null,
+                accentColor: null,
+                suggestedAccent: null,
+                logoKey: null,
+                logoUploadKey: null,
+                contactEmail: null,
+                contactPhone: null,
+                website: null,
+              }
+            : null;
+        },
+      },
       downloadPolicy:
         options.downloadPolicy ??
         defaultDownloadPolicy({ NODE_ENV: 'test', PAYMENTS_ENABLED: false }),
@@ -256,7 +332,7 @@ function send(
 
 async function share(
   imageIds: string[],
-  extra: { expiresInDays?: number | null; downloads?: DownloadQuality[] } = {},
+  extra: { expiresInDays?: number | null; downloads?: DownloadQuality[]; projectId?: string } = {},
   user = 'alice',
 ) {
   const response = await send(
@@ -264,6 +340,7 @@ async function share(
       method: 'POST',
       url: '/shares',
       payload: {
+        projectId: extra.projectId ?? projectOf(`studio-${user}`).id,
         name: 'Priya & Arjun, wedding',
         imageIds,
         expiresInDays: extra.expiresInDays === undefined ? 30 : extra.expiresInDays,
@@ -284,6 +361,7 @@ describe('POST /shares', () => {
     expect(response.statusCode).toBe(201);
     expect(response.json().share).toMatchObject({
       name: 'Priya & Arjun, wedding',
+      project: { id: WEDDING.id, name: 'Priya & Arjun' },
       photoCount: 2,
       state: 'ACTIVE',
       expiresAt: '2027-01-04T10:00:00.000Z',
@@ -292,20 +370,47 @@ describe('POST /shares', () => {
     expect(tokens.idFromToken(made.token)).toBe(made.id);
   });
 
-  it("leaves out another studio's photos, deleted photos and unfinished uploads", async () => {
+  it("leaves out the project's deleted photos and unfinished uploads", async () => {
     const mine = photo();
-    const others = photo({ companyId: 'studio-bob' });
     const deleted = photo({ deleted: true });
     const uploading = photo({ status: 'UPLOADING' });
-    setup([mine, others, deleted, uploading]);
-    const { response } = await share([mine.id, others.id, deleted.id, uploading.id]);
+    setup([mine, deleted, uploading]);
+    const { response } = await share([mine.id, deleted.id, uploading.id]);
     expect(response.json().share.photoCount).toBe(1);
   });
 
-  it('refuses a link with nothing that can be shared', async () => {
+  it("refuses another project's photo with 422, naming the first one", async () => {
+    const mine = photo();
+    const newborn = photo({ projectId: NEWBORN.id });
     const others = photo({ companyId: 'studio-bob' });
-    setup([others]);
-    const { response } = await share([others.id]);
+    const { links } = setup([mine, newborn, others]);
+    const { response } = await share([mine.id, newborn.id, others.id]);
+    expect(response.statusCode).toBe(422);
+    expect(response.json()).toMatchObject({ imageId: newborn.id });
+    expect(response.json().error).toContain(newborn.id);
+    const theirs = await share([others.id]);
+    expect(theirs.response.statusCode).toBe(422);
+    expect(theirs.response.json().imageId).toBe(others.id);
+    expect(links.size).toBe(0);
+  });
+
+  it("needs a project of the studio: none is 400, another studio's is 404", async () => {
+    const mine = photo();
+    setup([mine]);
+    const none = await send({
+      method: 'POST',
+      url: '/shares',
+      payload: { name: 'x', imageIds: [mine.id], expiresInDays: 30, downloads: [] },
+    });
+    expect(none.statusCode).toBe(400);
+    const theirs = await share([mine.id], { projectId: BOBS.id });
+    expect(theirs.response.statusCode).toBe(404);
+  });
+
+  it('refuses a link with nothing that can be shared', async () => {
+    const deleted = photo({ deleted: true });
+    setup([deleted]);
+    const { response } = await share([deleted.id]);
     expect(response.statusCode).toBe(400);
     expect(response.json().error).toContain('None of these photos');
   });
@@ -448,9 +553,91 @@ describe('GET /public/shares/:token', () => {
   });
 });
 
+describe("the studio's own address", () => {
+  const at = (url: string, host?: string) =>
+    app.inject({ method: 'GET', url, headers: host ? { host } : {} });
+
+  it('gives the same gallery by the studio host and by the /g/{slug} path', async () => {
+    const a = photo();
+    setup([a]);
+    const { share: made } = await share([a.id]);
+    const plain = await at(`/public/shares/${made.token}`);
+    const byHost = await at(`/public/shares/${made.token}`, 'alice-studio.localhost:5173');
+    const byPath = await at(`/public/g/alice-studio/shares/${made.token}`);
+    expect([plain.statusCode, byHost.statusCode, byPath.statusCode]).toEqual([200, 200, 200]);
+    expect(byHost.json()).toEqual(byPath.json());
+    expect(byHost.json()).toEqual(plain.json());
+    expect(byHost.json().studio).toMatchObject({
+      slug: 'alice-studio',
+      displayName: 'studio-alice name',
+    });
+  });
+
+  it("answers 404 for a link opened under another studio's host or path", async () => {
+    const a = photo();
+    setup([a]);
+    const { share: made } = await share([a.id]);
+    for (const response of [
+      await at(`/public/shares/${made.token}`, 'bob-studio.localhost:5173'),
+      await at(`/public/g/bob-studio/shares/${made.token}`),
+      await at(`/public/g/nobody-here/shares/${made.token}`),
+    ]) {
+      expect(response.statusCode).toBe(404);
+    }
+  });
+
+  it("refuses every gallery route of a link under another studio's address", async () => {
+    const a = photo();
+    setup([a]);
+    const { share: made } = await share([a.id]);
+    const base = `/public/g/bob-studio/shares/${made.token}`;
+    const routes = [
+      app.inject({ method: 'GET', url: `${base}/photos/${a.id}/download` }),
+      app.inject({ method: 'POST', url: `${base}/photos/${a.id}/like`, payload: { liked: true } }),
+      app.inject({
+        method: 'POST',
+        url: `${base}/visitor`,
+        payload: { name: 'Priya', email: 'priya@example.test' },
+      }),
+      app.inject({
+        method: 'GET',
+        url: `/public/shares/${made.token}/photos/${a.id}/download`,
+        headers: { host: 'bob-studio.localhost:5173' },
+      }),
+    ];
+    for (const response of await Promise.all(routes)) expect(response.statusCode).toBe(404);
+  });
+
+  it('ignores a host that is not a studio address (the main origin, or a stranger)', async () => {
+    const a = photo();
+    setup([a]);
+    const { share: made } = await share([a.id]);
+    expect((await at(`/public/shares/${made.token}`, 'localhost:5173')).statusCode).toBe(200);
+    expect((await at(`/public/shares/${made.token}`, 'evil.example')).statusCode).toBe(200);
+    // Two labels deep is not a studio.
+    expect(
+      (await at(`/public/shares/${made.token}`, 'a.bob-studio.localhost:5173')).statusCode,
+    ).toBe(200);
+  });
+
+  it('tells the studio page who the studio is, by host or path, and 404 for no studio', async () => {
+    setup([]);
+    const byPath = await at('/public/g/alice-studio/studio');
+    const byHost = await at('/public/studio', 'alice-studio.localhost:5173');
+    expect(byPath.statusCode).toBe(200);
+    expect(byHost.json()).toEqual(byPath.json());
+    expect(byPath.json().studio.displayName).toBe('studio-alice name');
+    expect((await at('/public/g/nobody-here/studio')).statusCode).toBe(404);
+    expect((await at('/public/studio')).statusCode).toBe(404);
+  });
+});
+
 describe('PATCH /shares/:id', () => {
   const change = (id: string, payload: object, as?: string) =>
-    send({ method: 'PATCH', url: `/shares/${id}`, payload }, as);
+    send(
+      { method: 'PATCH', url: `/shares/${id}`, payload: { projectId: WEDDING.id, ...payload } },
+      as,
+    );
 
   it('changes the end date (counted from the database clock) and the downloads', async () => {
     const a = photo();
@@ -484,12 +671,31 @@ describe('PATCH /shares/:id', () => {
     ).toBe(200);
   });
 
-  it("refuses a turned-off link, another studio's link, and a request that changes nothing", async () => {
+  it('moves a link to another project only when every photo of it is there (422 otherwise)', async () => {
+    const a = photo();
+    const b = photo();
+    setup([a, b]);
+    const { share: made } = await share([a.id, b.id]);
+    a.projectId = NEWBORN.id;
+    const refused = await change(made.id, { projectId: NEWBORN.id });
+    expect(refused.statusCode).toBe(422);
+    expect(refused.json().imageId).toBe(b.id);
+    b.projectId = NEWBORN.id;
+    const moved = await change(made.id, { projectId: NEWBORN.id });
+    expect(moved.statusCode).toBe(200);
+    expect(moved.json().share.project).toEqual({ id: NEWBORN.id, name: 'Newborn' });
+    expect((await change(made.id, { projectId: BOBS.id })).statusCode).toBe(404);
+  });
+
+  it("refuses a turned-off link, another studio's link, and a request without the project", async () => {
     const a = photo();
     setup([a, photo({ companyId: 'studio-bob' })]);
     const { share: made } = await share([a.id]);
     expect((await change(made.id, { expiresInDays: 7 }, 'bob')).statusCode).toBe(404);
-    expect((await change(made.id, {})).statusCode).toBe(400);
+    expect(
+      (await send({ method: 'PATCH', url: `/shares/${made.id}`, payload: { expiresInDays: 7 } }))
+        .statusCode,
+    ).toBe(400);
     expect((await change(made.id, { expiresInDays: 0 })).statusCode).toBe(400);
     expect((await change(made.id, { downloads: ['PRINT'] })).statusCode).toBe(400);
     await send({ method: 'POST', url: `/shares/${made.id}/revoke` });

@@ -19,7 +19,14 @@ export const PROCESS_IMAGE_QUEUE_OPTIONS = {
   expireInSeconds: 15 * 60,
 } as const;
 
-export const processImageJobSchema = z.object({ imageId: z.string().uuid() });
+/**
+ * Every job names its studio. The worker loads the photo by its id and this companyId together, so
+ * a job can never touch another studio's rows.
+ */
+export const processImageJobSchema = z.object({
+  companyId: z.string().uuid(),
+  imageId: z.string().uuid(),
+});
 export type ProcessImageJob = z.infer<typeof processImageJobSchema>;
 
 /** The longest side of the two copies the worker makes, in pixels. Smaller originals are not enlarged. */
@@ -41,6 +48,7 @@ export const MAKE_COPY_QUEUE = 'make-copy';
 export const MAKE_COPY_QUEUE_OPTIONS = { ...PROCESS_IMAGE_QUEUE_OPTIONS } as const;
 
 export const makeCopyJobSchema = z.object({
+  companyId: z.string().uuid(),
   imageId: z.string().uuid(),
   kind: z.enum(['JPEG_COPY', 'WEB_COPY', 'GRID']),
 });
@@ -51,3 +59,21 @@ export const JPEG_COPY_QUALITY = 90;
 /** Longest side and JPEG quality of the web copy. */
 export const WEB_COPY_MAX_EDGE = 3200;
 export const WEB_COPY_QUALITY = 85;
+
+/**
+ * The queue for studio logos. The browser uploads the file to brand/{companyId}/…; the worker makes
+ * a WebP of at most LOGO_MAX_EDGE pixels and sets the profile's logoKey.
+ */
+export const PROCESS_LOGO_QUEUE = 'process-logo';
+export const PROCESS_LOGO_QUEUE_OPTIONS = { ...PROCESS_IMAGE_QUEUE_OPTIONS } as const;
+
+export const processLogoJobSchema = z.object({
+  companyId: z.string().uuid(),
+  uploadKey: z.string().min(1),
+});
+export type ProcessLogoJob = z.infer<typeof processLogoJobSchema>;
+
+/** Where a studio's brand files live. The worker and the API both check keys against it. */
+export function brandPrefix(companyId: string): string {
+  return `brand/${companyId}/`;
+}

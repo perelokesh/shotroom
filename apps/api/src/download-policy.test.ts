@@ -8,12 +8,15 @@ import {
 import type { DownloadSource, LinkRow } from './shares';
 
 const link: LinkRow = {
+  companyId: 'studio-alice',
+  studioSlug: 'alice-studio',
   expiresAt: null,
   revokedAt: null,
   downloads: ['ORIGINAL'],
   checkedAt: new Date(),
 };
 const image: DownloadSource = {
+  companyId: 'studio-alice',
   imageId: 'a',
   filename: 'IMG_0412.CR3',
   originalKey: 'orig/a',

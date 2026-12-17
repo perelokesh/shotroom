@@ -8,10 +8,17 @@ import {
 } from './jobs';
 
 describe('process-image job', () => {
-  it('carries only the id of one photo', () => {
+  it('names one photo and its studio, so the worker loads it scoped to that studio', () => {
     const id = '0198f0e0-0000-7000-8000-000000000001';
-    expect(processImageJobSchema.parse({ imageId: id })).toEqual({ imageId: id });
-    expect(processImageJobSchema.safeParse({ imageId: 'not-an-id' }).success).toBe(false);
+    const companyId = '0198f0e0-0000-7000-8000-0000000000c0';
+    expect(processImageJobSchema.parse({ companyId, imageId: id })).toEqual({
+      companyId,
+      imageId: id,
+    });
+    expect(processImageJobSchema.safeParse({ imageId: id }).success).toBe(false);
+    expect(processImageJobSchema.safeParse({ companyId, imageId: 'not-an-id' }).success).toBe(
+      false,
+    );
     expect(processImageJobSchema.safeParse({}).success).toBe(false);
   });
 

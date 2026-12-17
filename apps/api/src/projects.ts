@@ -12,6 +12,7 @@ import {
   type ProjectChange,
   type ProjectStatus,
   type UpdateProjectRequest,
+  type DeleteProjectBlocked,
 } from '@shotroom/shared';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { MemberGuard } from './accounts';
@@ -38,6 +39,7 @@ export const PROJECT_SELECT = {
   date: true,
   notes: true,
   enquiryId: true,
+  isImported: true,
   createdAt: true,
   updatedAt: true,
   client: { select: { id: true, name: true, email: true } },
@@ -49,6 +51,7 @@ export const EVENT_SELECT = {
   name: true,
   date: true,
   startTime: true,
+  days: true,
   location: true,
   notes: true,
   createdAt: true,
@@ -77,6 +80,7 @@ export function toProject(row: ProjectRow): Project {
     date: toDay(row.date),
     notes: row.notes,
     client: row.client,
+    isImported: row.isImported,
     enquiryId: row.enquiryId,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -90,6 +94,7 @@ export function toEvent(row: EventRow): ProjectEvent {
     name: row.name,
     date: toDay(row.date),
     startTime: row.startTime,
+    days: row.days,
     location: row.location,
     notes: row.notes,
     photographers: row.photographers.map(({ role, photographer }) => ({ ...photographer, role })),
@@ -112,7 +117,15 @@ export interface ProjectRepo {
     projectId: string,
     change: ProjectChange,
   ): Promise<ProjectDetail | null>;
+  /** Soft-deletes a project that holds no photos. Archiving is by status, not by deleting. */
+  remove(companyId: string, projectId: string): Promise<ProjectRemoval>;
 }
+
+export type ProjectRemoval =
+  | { kind: 'deleted' }
+  | { kind: 'missing' }
+  /** It still holds this many photos that are not deleted. */
+  | { kind: 'has-photos'; photoCount: number };
 
 /** One project of one studio, with its events. Also used after converting an enquiry. */
 export async function findProject(
@@ -150,10 +163,31 @@ export function createPrismaProjectRepo(prisma: Db): ProjectRepo {
       });
       return result.count === 0 ? null : findProject(prisma, companyId, projectId);
     },
+
+    async remove(companyId, projectId) {
+      return prisma.$transaction(async (tx): Promise<ProjectRemoval> => {
+        const where = { id: projectId, companyId, deletedAt: null };
+        if (!(await tx.project.findFirst({ where, select: { id: true } }))) {
+          return { kind: 'missing' };
+        }
+        const photoCount = await tx.image.count({
+          where: { projectId, companyId, deletedAt: null },
+        });
+        if (photoCount > 0) return { kind: 'has-photos', photoCount };
+        await tx.project.updateMany({ where, data: { deletedAt: new Date() } });
+        return { kind: 'deleted' };
+      });
+    },
   };
 }
 
-export function registerProjectRoutes(app: FastifyInstance, repo: ProjectRepo, guard: MemberGuard) {
+export function registerProjectRoutes(
+  app: FastifyInstance,
+  repo: ProjectRepo,
+  guard: MemberGuard,
+  /** For deleting: only the studio owner. */
+  ownerGuard: MemberGuard = guard,
+) {
   // ?status=PLANNED&cursor=...
   app.get<{ Querystring: { status?: string; cursor?: string } }>(
     '/projects',
@@ -204,4 +238,23 @@ export function registerProjectRoutes(app: FastifyInstance, repo: ProjectRepo, g
       return { project };
     },
   );
+
+  // Only an empty project can go. To put one away, set its status (DELIVERED or CANCELLED).
+  app.delete<{ Params: { id: string } }>('/projects/:id', async (request, reply) => {
+    const member = await ownerGuard(request, reply);
+    if (!member) return reply;
+    const { id } = request.params;
+    const result = UUID.test(id)
+      ? await repo.remove(member.companyId, id)
+      : ({ kind: 'missing' } as const);
+    if (result.kind === 'missing') return fail(reply, 404, 'Project not found.');
+    if (result.kind === 'has-photos') {
+      const photos = result.photoCount === 1 ? '1 photo' : `${result.photoCount} photos`;
+      return reply.code(409).send({
+        error: `This project still has ${photos}. Move or delete them first, or mark the project delivered or cancelled instead.`,
+        photoCount: result.photoCount,
+      } satisfies DeleteProjectBlocked);
+    }
+    return reply.code(204).send();
+  });
 }

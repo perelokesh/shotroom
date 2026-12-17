@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from '@shotroom/shared/brand';
 import { PASSWORD_MIN_LENGTH } from '@shotroom/shared';
 import { useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
@@ -33,7 +34,7 @@ export function ResetPasswordPage() {
   return (
     <main className="page">
       <header className="top">
-        <h1>Shotroom</h1>
+        <h1>{PRODUCT_NAME}</h1>
       </header>
       {!token || params.get('error') ? (
         <section className="card">

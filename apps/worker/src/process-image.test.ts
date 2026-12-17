@@ -85,10 +85,12 @@ function setup(
   return { deps: { repo, files, reader, tempRoot }, saved, puts };
 }
 
+const REF = { companyId: 'co-1', imageId: 'img-1' };
+
 describe('processImage', () => {
   it('stores both copies, then saves the hash, the size and the copies in one step', async () => {
     const { deps, saved, puts } = setup();
-    expect(await processImage(deps, 'img-1')).toBe('processed');
+    expect(await processImage(deps, REF)).toBe('processed');
 
     expect(puts).toEqual([
       { key: 'c/co-1/i/img-1/preview.jpg', contentType: 'image/jpeg' },
@@ -129,17 +131,17 @@ describe('processImage', () => {
 
   it('notes an earlier photo of the studio with the very same file', async () => {
     const { deps, saved } = setup({ duplicate: 'img-0' });
-    await processImage(deps, 'img-1');
+    await processImage(deps, REF);
     expect(saved[0]?.duplicateOfId).toBe('img-0');
     const fresh = setup();
-    await processImage(fresh.deps, 'img-1');
+    await processImage(fresh.deps, REF);
     expect(fresh.saved[0]?.duplicateOfId).toBeNull();
   });
 
   it('still saves the hash when no copies could be made, and says why', async () => {
     const analysis: Analysis = { ...GOOD, copies: null, problem: 'No preview inside.' };
     const { deps, saved, puts } = setup({ analysis });
-    expect(await processImage(deps, 'img-1')).toBe('processed');
+    expect(await processImage(deps, REF)).toBe('processed');
     expect(puts).toEqual([]);
     expect(saved[0]).toMatchObject({
       sha256: 'abc123',
@@ -157,28 +159,28 @@ describe('processImage', () => {
     ['was already processed', { processedAt: new Date() }],
   ])('skips a photo that %s', async (_name, image) => {
     const { deps, saved } = setup({ image });
-    expect(await processImage(deps, 'img-1')).toBe('skipped');
+    expect(await processImage(deps, REF)).toBe('skipped');
     expect(saved).toEqual([]);
   });
 
   it('refuses to save anything when the stored file is not the size the upload recorded', async () => {
     const { deps, saved, puts } = setup({ stored: 999 });
-    await expect(processImage(deps, 'img-1')).rejects.toThrow('999 bytes but 1000');
+    await expect(processImage(deps, REF)).rejects.toThrow('999 bytes but 1000');
     expect(saved).toEqual([]);
     expect(puts).toEqual([]);
   });
 
   it('lets an unexpected failure through, so the queue tries again, and saves nothing', async () => {
     const { deps, saved } = setup({ readerError: new Error('exiftool crashed') });
-    await expect(processImage(deps, 'img-1')).rejects.toThrow('exiftool crashed');
+    await expect(processImage(deps, REF)).rejects.toThrow('exiftool crashed');
     expect(saved).toEqual([]);
   });
 
   it('removes the copy of the original from the temporary folder, also after a failure', async () => {
     const ok = setup();
-    await processImage(ok.deps, 'img-1');
+    await processImage(ok.deps, REF);
     const bad = setup({ readerError: new Error('boom') });
-    await processImage(bad.deps, 'img-1').catch(() => {});
+    await processImage(bad.deps, REF).catch(() => {});
     expect(await readdir(tempRoot)).toEqual([]);
   });
 });

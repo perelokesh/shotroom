@@ -4,8 +4,9 @@ import {
   type ShareSummary,
   type ShareVisitor,
 } from '@shotroom/shared';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { SessionEndedError } from '../photos/api';
+import { useEffect, useState, type FormEvent } from 'react';
+import { onePage } from '../api/cursorList';
+import { useCursorList } from '../api/useCursorList';
 import {
   EXPIRY_CHOICES,
   QUALITY_LABELS,
@@ -20,25 +21,18 @@ import {
 
 /** Every link the studio has made, newest first, with copy, change and turn off. */
 export function LinksPage({ onSessionEnded }: { onSessionEnded: () => void }) {
-  const [shares, setShares] = useState<ShareSummary[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [reloads, setReloads] = useState(0);
-  const reload = useCallback(() => setReloads((count) => count + 1), []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    listShares(controller.signal)
-      .then((items) => {
-        setShares(items);
-        setError(null);
-      })
-      .catch((failure: unknown) => {
-        if (controller.signal.aborted) return;
-        if (failure instanceof SessionEndedError) return onSessionEnded();
-        setError(failure instanceof Error ? failure.message : 'Could not load your links.');
-      });
-    return () => controller.abort();
-  }, [reloads, onSessionEnded]);
+  const {
+    items: shares,
+    error,
+    refresh: reload,
+  } = useCursorList<ShareSummary>({
+    key: 'links',
+    // The API sends every link in one answer.
+    load: async (_cursor, signal) => onePage(await listShares(signal)),
+    idOf: (share) => share.id,
+    onSessionEnded,
+    fallback: 'Could not load your links.',
+  });
 
   return (
     <section aria-labelledby="links-heading" className="links">
@@ -111,6 +105,7 @@ function LinkRow({ share, onChanged }: { share: ShareSummary; onChanged: () => v
     <li className={active ? 'link-row' : 'link-row ended'}>
       <div className="link-main">
         <p className="link-name">{share.name}</p>
+        <p className="link-meta">{share.project.name}</p>
         <p className="link-meta">
           {share.photoCount === 1 ? '1 photo' : `${share.photoCount} photos`}
           {share.likeCount > 0 &&
@@ -214,6 +209,7 @@ function LinkSettings({
     setError(null);
     try {
       await updateShare(share.id, {
+        projectId: share.project.id,
         ...(expiry === 'keep' ? {} : { expiresInDays: expiryDays(expiry) }),
         downloads: DOWNLOAD_QUALITIES.filter((quality) => downloads.has(quality)),
       });

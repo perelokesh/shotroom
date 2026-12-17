@@ -1,9 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { clientDownload, shareUrl, whenReady, type AskForDownload } from './api';
+import { clientDownload, galleryPath, shareUrl, whenReady, type AskForDownload } from './api';
 
 describe('shareUrl', () => {
   it('puts the token after /s/ on the web address', () => {
     expect(shareUrl('abc', 'https://shotroom.test')).toBe('https://shotroom.test/s/abc');
+  });
+});
+
+describe('galleryPath', () => {
+  it("asks under the studio's path when the gallery was opened there", () => {
+    expect(galleryPath('tok')).toBe('/public/shares/tok');
+    expect(galleryPath({ token: 'tok' })).toBe('/public/shares/tok');
+    expect(galleryPath({ token: 'tok', slug: 'rao-studio' })).toBe(
+      '/public/g/rao-studio/shares/tok',
+    );
   });
 });
 

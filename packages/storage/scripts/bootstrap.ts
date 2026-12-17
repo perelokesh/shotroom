@@ -22,8 +22,11 @@ const client = createStorageClient({
 try {
   await assertBucketReachable(client, env.S3_BUCKET);
   console.log(`Bucket "${env.S3_BUCKET}" is reachable.`);
-  await ensureBucketCors(client, env.S3_BUCKET, [env.WEB_ORIGIN]);
-  console.log(`Browser uploads are allowed from ${env.WEB_ORIGIN}.`);
+  // Uploads (photos, logos) are made from the studio's admin screens, at the main address. Studio
+  // addresses (wildcard entries) only show galleries, so they are not allowed to upload.
+  const [webOrigin] = env.WEB_ORIGIN;
+  await ensureBucketCors(client, env.S3_BUCKET, [webOrigin]);
+  console.log(`Browser uploads are allowed from ${webOrigin}.`);
   await ensureBucketLifecycle(client, env.S3_BUCKET);
   console.log(
     `Unfinished uploads are thrown away after ${ABORT_UNFINISHED_UPLOADS_AFTER_DAYS} days.`,

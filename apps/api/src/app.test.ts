@@ -2,7 +2,7 @@ import { readinessSchema } from '@shotroom/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp, redactShareTokens, redactUrl } from './app';
 
-const env = { NODE_ENV: 'test' as const, WEB_ORIGIN: 'http://localhost:5173' };
+const env = { NODE_ENV: 'test' as const, WEB_ORIGIN: ['http://localhost:5173'] as [string] };
 const ok = async () => {};
 const fail = (message: string) => async () => {
   throw new Error(message);
@@ -88,7 +88,8 @@ describe('errors', () => {
 
 describe('requests from another site', () => {
   async function post(origin?: string) {
-    app = buildApp({ env, checkDatabase: ok, checkStorage: ok });
+    const origins = ['http://localhost:5173', 'http://*.localhost:5173'] as [string, string];
+    app = buildApp({ env: { ...env, WEB_ORIGIN: origins }, checkDatabase: ok, checkStorage: ok });
     app.post('/change', async () => ({ done: true }));
     return app.inject({
       method: 'POST',
@@ -108,6 +109,36 @@ describe('requests from another site', () => {
     await app.close();
     expect((await post()).statusCode).toBe(200);
   });
+
+  it("accepts a studio's own address, and nothing that only looks like one", async () => {
+    expect((await post('http://alice-studio.localhost:5173')).statusCode).toBe(200);
+    for (const origin of [
+      'http://a.b.localhost:5173', // two labels deep
+      'http://alice-studio.localhost:5174', // another port
+      'https://alice-studio.localhost:5173', // another scheme
+      'http://alice-studio.localhost:5173.evil.example',
+      'http://evil-localhost:5173',
+    ]) {
+      await app.close();
+      expect((await post(origin)).statusCode).toBe(403);
+    }
+  });
+
+  it("answers CORS for a studio's address with that address, never a wildcard", async () => {
+    await post();
+    const response = await app.inject({
+      method: 'OPTIONS',
+      url: '/change',
+      headers: {
+        origin: 'http://alice-studio.localhost:5173',
+        'access-control-request-method': 'POST',
+      },
+    });
+    expect(response.headers['access-control-allow-origin']).toBe(
+      'http://alice-studio.localhost:5173',
+    );
+    expect(response.headers['access-control-allow-credentials']).toBe('true');
+  });
 });
 
 describe('redactShareTokens', () => {
@@ -117,6 +148,9 @@ describe('redactShareTokens', () => {
     );
     expect(redactShareTokens('/public/shares/abc/photos/1/download?quality=ORIGINAL')).toBe(
       '/public/shares/[token]/photos/1/download?quality=ORIGINAL',
+    );
+    expect(redactShareTokens('/public/g/alice-studio/shares/AaJI6-nidgC_YRGhMFq1RzalrYtFG')).toBe(
+      '/public/g/alice-studio/shares/[token]',
     );
     expect(redactShareTokens('/images')).toBe('/images');
   });

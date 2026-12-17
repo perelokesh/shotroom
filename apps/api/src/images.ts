@@ -38,6 +38,9 @@ export interface ImageRow {
   duplicateOf: { id: string; originalFilename: string } | null;
   /** Tag names, alphabetical. */
   tags: string[];
+  /** The project the photo belongs to. */
+  project: { id: string; name: string };
+  eventId: string | null;
   /** Storage keys of the two copies. Null until the worker has made them. */
   thumbnailKey: string | null;
   previewKey: string | null;
@@ -45,8 +48,11 @@ export interface ImageRow {
 
 /** Everything the upload routes need from the database. Kept small so tests can use an in-memory copy. */
 export interface ImageRepo {
+  /** A project of the studio that is not deleted, or null. Photos are uploaded into one. */
+  findProject(companyId: string, projectId: string): Promise<{ id: string; name: string } | null>;
   createImage(input: {
     companyId: string;
+    projectId: string;
     originalFilename: string;
     kind: UploadImageKind;
   }): Promise<string>;
@@ -60,12 +66,13 @@ export interface ImageRepo {
   }): Promise<void>;
   findUpload(companyId: string, imageId: string): Promise<UploadRecord | null>;
   /** Moves the image to a final status and forgets the provider's upload id. */
-  finishUpload(imageId: string, status: 'UPLOADED' | 'FAILED'): Promise<void>;
+  finishUpload(companyId: string, imageId: string, status: 'UPLOADED' | 'FAILED'): Promise<void>;
   /** One page of the library, newest first. */
   list(query: ListQuery): Promise<{ rows: ImageRow[]; next: PageCursor | null }>;
   /** Photos of the library (not deleted) by id, for following the ones still being prepared. */
   findByIds(companyId: string, imageIds: string[]): Promise<ImageRow[]>;
-  counts(companyId: string): Promise<LibraryCounts>;
+  /** How many photos each filter shows, over the whole library or (projectId) one project. */
+  counts(companyId: string, projectId?: string | null): Promise<LibraryCounts>;
   /** Bytes of originals the studio stores, Recently deleted included (they still take space). */
   storageUsed(companyId: string): Promise<number>;
   /** Brings deleted photos back, if they were deleted less than DELETED_KEPT_DAYS ago. */
@@ -95,6 +102,8 @@ export interface ListQuery {
   view: LibraryView;
   /** Only photos with this tag (matched without case). */
   tag: string | null;
+  /** Only photos of this project. */
+  projectId?: string | null;
   after: PageCursor | null;
   limit: number;
 }
@@ -121,12 +130,13 @@ function viewWhere(
   companyId: string,
   view: LibraryView,
   tag: string | null = null,
+  projectId: string | null = null,
 ): Prisma.ImageWhereInput {
-  const where = viewOnly(companyId, view);
-  if (!tag) return where;
-  return {
-    AND: [where, { tags: { some: { tag: { name: { equals: tag, mode: 'insensitive' } } } } }],
-  };
+  const filters: Prisma.ImageWhereInput[] = [viewOnly(companyId, view)];
+  if (tag)
+    filters.push({ tags: { some: { tag: { name: { equals: tag, mode: 'insensitive' } } } } });
+  if (projectId) filters.push({ projectId });
+  return filters.length === 1 ? filters[0]! : { AND: filters };
 }
 
 function viewOnly(companyId: string, view: LibraryView): Prisma.ImageWhereInput {
@@ -158,6 +168,7 @@ const ROW_VERSIONS = {
   versions: { where: { kind: { in: ['ORIGINAL', 'PREVIEW', 'THUMBNAIL'] } } },
   duplicateOf: { select: { id: true, originalFilename: true, deletedAt: true } },
   tags: { select: { tag: { select: { name: true } } } },
+  project: { select: { id: true, name: true } },
 } satisfies Prisma.ImageInclude;
 
 function toRow(image: Prisma.ImageGetPayload<{ include: typeof ROW_VERSIONS }>): ImageRow {
@@ -183,6 +194,8 @@ function toRow(image: Prisma.ImageGetPayload<{ include: typeof ROW_VERSIONS }>):
         ? { id: image.duplicateOf.id, originalFilename: image.duplicateOf.originalFilename }
         : null,
     tags: image.tags.map(({ tag }) => tag.name).sort((a, b) => a.localeCompare(b)),
+    project: image.project,
+    eventId: image.eventId,
     thumbnailKey: version('THUMBNAIL')?.storageKey ?? null,
     previewKey: version('PREVIEW')?.storageKey ?? null,
   };
@@ -196,13 +209,21 @@ export interface DeleteResult {
 
 export function createPrismaImageRepo(prisma: Db): ImageRepo {
   // Recently deleted is the one list that shows deleted photos. Its `where` keeps it to the restore window.
-  const imagesFor = (view: LibraryView) =>
-    view === 'deleted' ? prisma.$withDeleted().image : (prisma.image as PrismaClient['image']);
+  const withDeleted = prisma.$withDeleted();
+  const imagesFor = (view: LibraryView): PrismaClient['image'] =>
+    (view === 'deleted' ? withDeleted.image : prisma.image) as unknown as PrismaClient['image'];
 
   return {
-    async createImage({ companyId, originalFilename, kind }) {
+    async findProject(companyId, projectId) {
+      return prisma.project.findFirst({
+        where: { id: projectId, companyId, deletedAt: null },
+        select: { id: true, name: true },
+      });
+    },
+
+    async createImage({ companyId, projectId, originalFilename, kind }) {
       const image = await prisma.image.create({
-        data: { companyId, originalFilename, kind },
+        data: { companyId, projectId, originalFilename, kind },
         select: { id: true },
       });
       return image.id;
@@ -240,18 +261,21 @@ export function createPrismaImageRepo(prisma: Db): ImageRepo {
       };
     },
 
-    async finishUpload(imageId, status) {
+    async finishUpload(companyId, imageId, status) {
       await prisma.$transaction([
-        prisma.image.update({ where: { id: imageId }, data: { status } }),
-        prisma.imageVersion.updateMany({ where: { imageId }, data: { uploadId: null } }),
+        prisma.image.updateMany({ where: { id: imageId, companyId }, data: { status } }),
+        prisma.imageVersion.updateMany({
+          where: { imageId, companyId },
+          data: { uploadId: null },
+        }),
       ]);
     },
 
-    async list({ companyId, view, tag, after, limit }) {
+    async list({ companyId, view, tag, projectId = null, after, limit }) {
       const where: Prisma.ImageWhereInput = after
         ? {
             AND: [
-              viewWhere(companyId, view, tag),
+              viewWhere(companyId, view, tag, projectId),
               {
                 OR: [
                   { createdAt: { lt: after.createdAt } },
@@ -260,7 +284,7 @@ export function createPrismaImageRepo(prisma: Db): ImageRepo {
               },
             ],
           }
-        : viewWhere(companyId, view, tag);
+        : viewWhere(companyId, view, tag, projectId);
       // One more than asked, to know whether another page follows.
       const images = await imagesFor(view).findMany({
         where,
@@ -284,10 +308,10 @@ export function createPrismaImageRepo(prisma: Db): ImageRepo {
       return images.map(toRow);
     },
 
-    async counts(companyId) {
+    async counts(companyId, projectId = null) {
       const [all, processing, attention, deleted] = await Promise.all(
         (['all', 'processing', 'attention', 'deleted'] as const).map((view) =>
-          imagesFor(view).count({ where: viewWhere(companyId, view) }),
+          imagesFor(view).count({ where: viewWhere(companyId, view, null, projectId) }),
         ),
       );
       return { all: all!, processing: processing!, attention: attention!, deleted: deleted! };
@@ -314,6 +338,7 @@ export function createPrismaImageRepo(prisma: Db): ImageRepo {
         const where = { id: { in: imageIds }, companyId, deletedAt: null };
         const unfinished = await tx.imageVersion.findMany({
           where: {
+            companyId,
             kind: 'ORIGINAL',
             uploadId: { not: null },
             image: { ...where, status: 'UPLOADING' },
@@ -323,11 +348,11 @@ export function createPrismaImageRepo(prisma: Db): ImageRepo {
         const unfinishedIds = unfinished.map((version) => version.imageId);
         if (unfinishedIds.length > 0) {
           await tx.image.updateMany({
-            where: { id: { in: unfinishedIds } },
+            where: { id: { in: unfinishedIds }, companyId },
             data: { status: 'FAILED' },
           });
           await tx.imageVersion.updateMany({
-            where: { imageId: { in: unfinishedIds } },
+            where: { imageId: { in: unfinishedIds }, companyId },
             data: { uploadId: null },
           });
         }
@@ -380,8 +405,8 @@ export function createPrismaImageRepo(prisma: Db): ImageRepo {
         const result = await tx.imageTag.deleteMany({
           where: { tagId: tag.id, companyId, imageId: { in: imageIds } },
         });
-        if ((await tx.imageTag.count({ where: { tagId: tag.id } })) === 0) {
-          await tx.tag.delete({ where: { id: tag.id } });
+        if ((await tx.imageTag.count({ where: { tagId: tag.id, companyId } })) === 0) {
+          await tx.tag.deleteMany({ where: { id: tag.id, companyId } });
         }
         return result.count;
       });

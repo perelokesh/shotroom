@@ -14,15 +14,19 @@ async function json<T>(response: Response): Promise<T> {
 /** The MD5 of some bytes in base64: storage checks each part against it (Content-MD5). */
 export const md5 = (bytes: Buffer | string) => createHash('md5').update(bytes).digest('base64');
 
-/** Uploads the file and returns the id of the new photo. */
-export async function uploadSmallFile(client: Client, path: string): Promise<string> {
+/** Uploads the file into a project and returns the id of the new photo. */
+export async function uploadSmallFile(
+  client: Pick<Client, 'call'>,
+  path: string,
+  projectId: string,
+): Promise<string> {
   const body = await readFile(path);
   if (body.length > UPLOAD_PART_SIZE) throw new Error(`${path} is too big for uploadSmallFile`);
 
   const plan = await json<{ imageId: string }>(
     await client.call('/uploads', {
       method: 'POST',
-      body: JSON.stringify({ filename: basename(path), bytes: body.length }),
+      body: JSON.stringify({ projectId, filename: basename(path), bytes: body.length }),
     }),
   );
   const checksum = md5(body);
@@ -43,7 +47,7 @@ export async function uploadSmallFile(client: Client, path: string): Promise<str
 
 /** Waits until the worker has finished with a photo (its copies exist, or it said why not). */
 export async function waitForWorker(
-  client: Client,
+  client: Pick<Client, 'call'>,
   imageId: string,
   seconds = 90,
 ): Promise<ImageSummary> {
