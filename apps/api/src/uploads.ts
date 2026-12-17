@@ -25,7 +25,7 @@ import {
   type TagListResponse,
 } from '@shotroom/shared';
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import type { StudioGuard } from './accounts';
+import type { MemberGuard, StudioGuard } from './accounts';
 import { fail } from './http';
 import {
   decodeCursor,
@@ -66,6 +66,11 @@ export function registerUploadRoutes(
   guard: StudioGuard,
   /** For deleting: only the studio owner. */
   ownerGuard: StudioGuard = guard,
+  /**
+   * For completing an upload, which also says who sent it (the activity log). Left out (some
+   * tests): `guard`, and the activity line names no one.
+   */
+  memberGuard?: MemberGuard,
 ) {
   const { repo, storage, jobs } = deps;
 
@@ -96,10 +101,14 @@ export function registerUploadRoutes(
       return fail(reply, 400, 'Send the project, a file name and a size between 1 byte and 1 GiB.');
     }
 
-    const { projectId, filename, bytes, firstPartMd5 } = body.data;
+    const { projectId, eventId, filename, bytes, firstPartMd5 } = body.data;
     // Another studio's project, or a deleted one, is simply not found.
     if (!(await repo.findProject(companyId, projectId))) {
       return fail(reply, 404, 'Project not found. Choose another project.');
+    }
+    // The same for an event: deleted, another project's or another studio's.
+    if (eventId && !(await repo.findEvent(companyId, projectId, eventId))) {
+      return fail(reply, 404, 'Event not found in this project. Reload the page.');
     }
     if (deps.storageLimitBytes !== undefined) {
       const used = await repo.storageUsed(companyId);
@@ -121,6 +130,7 @@ export function registerUploadRoutes(
     const imageId = await repo.createImage({
       companyId,
       projectId,
+      eventId: eventId ?? null,
       originalFilename: filename,
       kind,
     });
@@ -189,9 +199,11 @@ export function registerUploadRoutes(
   app.post<{ Params: { imageId: string } }>(
     '/uploads/:imageId/complete',
     async (request, reply) => {
-      const companyId = await guard(request, reply);
-      if (!companyId) return reply;
-      const record = await openUpload(companyId, request.params.imageId, reply);
+      const member = memberGuard
+        ? await memberGuard(request, reply)
+        : await guard(request, reply).then((id) => (id ? { companyId: id, userId: null } : null));
+      if (!member) return reply;
+      const record = await openUpload(member.companyId, request.params.imageId, reply);
       if (!record?.uploadId) return reply;
 
       const body = completeUploadRequestSchema.safeParse(request.body);
@@ -224,7 +236,10 @@ export function registerUploadRoutes(
         );
       }
 
-      await repo.finishUpload(record.companyId, record.imageId, 'UPLOADED');
+      await repo.finishUpload(record.companyId, record.imageId, 'UPLOADED', {
+        actorUserId: member.userId,
+        batchId: body.data.batchId ?? null,
+      });
       // The upload is already safe. If the queue is down, the worker's sweep picks the photo up later.
       await jobs.processImage(record.companyId, record.imageId).catch((error: unknown) => {
         request.log.error({ err: error }, 'could not queue the photo for processing');
@@ -249,11 +264,19 @@ export function registerUploadRoutes(
   /**
    * The library, a page at a time: ?view=all|processing|attention|deleted&cursor=...
    * Add &projectId=<id> for only the photos of one project; the counts are then that project's.
+   * Or &eventId=<id> for the photos filed under one event, and that event's counts.
    * Or, with ?ids=a,b,c, just those photos (how the page follows photos the worker is preparing,
    * without signing every thumbnail of the library again).
    */
   app.get<{
-    Querystring: { view?: string; cursor?: string; ids?: string; tag?: string; projectId?: string };
+    Querystring: {
+      view?: string;
+      cursor?: string;
+      ids?: string;
+      tag?: string;
+      projectId?: string;
+      eventId?: string;
+    };
   }>('/images', async (request, reply): Promise<ImageListResponse | FastifyReply> => {
     const companyId = await guard(request, reply);
     if (!companyId) return reply;
@@ -267,6 +290,10 @@ export function registerUploadRoutes(
     const { projectId } = request.query;
     if (projectId !== undefined && !UUID.test(projectId)) {
       return fail(reply, 400, 'That project does not exist.');
+    }
+    const { eventId } = request.query;
+    if (eventId !== undefined && !UUID.test(eventId)) {
+      return fail(reply, 400, 'That event does not exist.');
     }
 
     let rows: ImageRow[];
@@ -283,13 +310,16 @@ export function registerUploadRoutes(
         view: view.data,
         tag: tag?.data ?? null,
         ...(projectId ? { projectId } : {}),
+        ...(eventId ? { eventId } : {}),
         after,
         limit: IMAGE_PAGE_SIZE,
       }));
     }
     const [items, counts] = await Promise.all([
       Promise.all(rows.map((row) => toSummary(row, storage))),
-      repo.counts(companyId, ids === undefined ? (projectId ?? null) : null),
+      ids === undefined
+        ? repo.counts(companyId, projectId ?? null, eventId ?? null)
+        : repo.counts(companyId, null),
     ]);
     return { items, nextCursor: next ? encodeCursor(next) : null, counts };
   });

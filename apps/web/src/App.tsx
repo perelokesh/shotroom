@@ -5,26 +5,40 @@ import { Route, Routes } from 'react-router';
 import { getMe, signOut } from './auth/api';
 import { AuthForm } from './auth/AuthForm';
 import { StudioForm } from './auth/StudioForm';
+import { ActivityPage } from './activity/ActivityPage';
 import { EnquiriesPage } from './crm/EnquiriesPage';
+import { HomePage } from './home/HomePage';
 import { EventForm } from './crm/EventForm';
+import { EventPage } from './crm/EventPage';
 import { ProjectPage } from './crm/ProjectPage';
 import { ProjectsPage } from './crm/ProjectsPage';
 import { TeamPage } from './crm/TeamPage';
 import { ClientsPage } from './shares/ClientsPage';
 import { LinksPage } from './shares/LinksPage';
 import { SettingsPage } from './studio/SettingsPage';
-import { PoweredBy, StudioMark } from './studio/StudioBrand';
+import { PoweredBy, StudioMark, accentStyle } from './studio/StudioBrand';
 import { SideNav, type SideNavItem } from './ui/SideNav';
 import { UploadPanel } from './upload/UploadPanel';
 
-/** The side bar: the CRM first, then the photo screens that were there before. */
+/** The side bar: Home, the CRM, then the photo screens that were there before. */
 const STUDIO_NAV: readonly SideNavItem[] = [
+  {
+    to: '/',
+    label: 'Home',
+    end: true,
+    icon: <NavIcon d="M3 11l9-7 9 7M5 9.5V20h14V9.5M10 20v-6h4v6" />,
+  },
   {
     to: '/enquiries',
     label: 'Enquiries',
     icon: <NavIcon d="M3 13h4l2 3h6l2-3h4M5 5h14l2 8v6H3v-6z" />,
   },
   { to: '/projects', label: 'Projects', icon: <NavIcon d="M3 6h6l2 2h10v11H3z" /> },
+  {
+    to: '/activity',
+    label: 'Activity',
+    icon: <NavIcon d="M3 12h4l3-8 4 16 3-8h4" />,
+  },
   {
     to: '/team',
     label: 'Team',
@@ -33,9 +47,8 @@ const STUDIO_NAV: readonly SideNavItem[] = [
     ),
   },
   {
-    to: '/',
+    to: '/photos',
     label: 'All photos',
-    end: true,
     icon: <NavIcon d="M3 4h18v16H3zM21 16l-5-5-8 8M9 8a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" />,
   },
   {
@@ -152,7 +165,7 @@ export function App() {
     const { me } = session;
     const myStudio = session.me.studio;
     return (
-      <div className="studio-shell">
+      <div className="studio-shell" style={accentStyle(myStudio.accentColor)}>
         <SideNav
           label="Studio"
           items={nav}
@@ -174,7 +187,8 @@ export function App() {
         <main className="studio-main">
           <Health state={health} />
           <Routes>
-            <Route path="/" element={<UploadPanel onSessionEnded={endSession} />} />
+            <Route path="/" element={<HomePage onSessionEnded={endSession} />} />
+            <Route path="/photos" element={<UploadPanel onSessionEnded={endSession} />} />
             <Route path="/links" element={<LinksPage onSessionEnded={endSession} />} />
             <Route path="/clients" element={<ClientsPage onSessionEnded={endSession} />} />
             <Route path="/enquiries" element={<EnquiriesPage onSessionEnded={endSession} />} />
@@ -191,6 +205,11 @@ export function App() {
               path="/projects/:projectId/events/new"
               element={<EventForm onSessionEnded={endSession} />}
             />
+            <Route
+              path="/projects/:projectId/events/:eventId"
+              element={<EventPage onSessionEnded={endSession} />}
+            />
+            <Route path="/activity" element={<ActivityPage onSessionEnded={endSession} />} />
             <Route path="/team" element={<TeamPage onSessionEnded={endSession} />} />
             <Route
               path="/settings"

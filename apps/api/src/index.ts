@@ -10,6 +10,8 @@ import {
 } from '@shotroom/shared';
 import { assertBucketReachable, createStorageClient, createUploadStorage } from '@shotroom/storage';
 import { PgBoss } from 'pg-boss';
+import { createPrismaActivityRepo } from './activity';
+import { createPrismaHomeRepo } from './home';
 import { createPrismaStudioRepo } from './accounts';
 import { buildApp } from './app';
 import { createAuth, toAuthPort } from './auth';
@@ -103,6 +105,8 @@ const app = buildApp({
     events: createPrismaEventRepo(prisma),
     team: createPrismaTeamRepo(prisma),
   },
+  activity: createPrismaActivityRepo(prisma),
+  home: createPrismaHomeRepo(prisma),
 });
 
 async function shutdown(signal: string) {

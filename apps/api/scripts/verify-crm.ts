@@ -346,7 +346,139 @@ try {
     'the database client skips the deleted event unless asked for deleted rows',
   );
 
+  // --- Confirming a deal with its first event, and double booking ---
+  const kiran = await call<PhotographerResponse>(alice, '/team', 'POST', {
+    name: 'Kiran',
+    professions: ['VIDEOGRAPHER', 'DRONE'],
+  });
+  const kiranId = kiran.body.photographer.id;
+  check(
+    kiran.status === 201 && kiran.body.photographer.professions.join() === 'VIDEOGRAPHER,DRONE',
+    'a person is added with what they do',
+  );
+  const newEnquiry = async (name: string) =>
+    (await call<EnquiryResponse>(alice, '/enquiries', 'POST', { name })).body.enquiry.id;
+  const firstEnquiry = await newEnquiry('Meera & Kabir');
+  const dealed = await call<ConvertEnquiryResponse>(
+    alice,
+    `/enquiries/${firstEnquiry}/convert`,
+    'POST',
+    {
+      client: {
+        name: 'Meera Rao',
+        email: `meera-${Date.now()}@example.test`,
+        phone: '+91 90000 00001',
+      },
+      firstEvent: {
+        name: 'Sangeet',
+        date: '2027-03-10',
+        days: 2,
+        photographers: [{ photographerId: kiranId, role: 'Video' }],
+      },
+    },
+  );
+  const sangeet = dealed.body.project?.events[0];
+  check(
+    dealed.status === 201 &&
+      dealed.body.project.client?.name === 'Meera Rao' &&
+      dealed.body.project.client.phone === '+91 90000 00001' &&
+      sangeet?.name === 'Sangeet' &&
+      sangeet.photographers[0]?.role === 'Video',
+    'confirming a deal makes the client, the project and its first event with the team, at once',
+  );
+  const dealProject = dealed.body.project.id;
+
+  const secondEnquiry = await newEnquiry('Rohan Iyer');
+  const clashing = await call<{ error: string; clashes: { event: { name: string } }[] }>(
+    alice,
+    `/enquiries/${secondEnquiry}/convert`,
+    'POST',
+    {
+      firstEvent: {
+        name: 'Engagement',
+        date: '2027-03-11',
+        photographers: [{ photographerId: kiranId }],
+      },
+    },
+  );
+  const untouched = await prisma.enquiry.findUnique({
+    where: { id: secondEnquiry },
+    select: { status: true, project: { select: { id: true } } },
+  });
+  check(
+    clashing.status === 409 &&
+      clashing.body.clashes[0]?.event.name === 'Sangeet' &&
+      untouched?.status === 'NEW' &&
+      untouched.project === null,
+    'a deal whose first event double-books someone is refused with the clash (409), and saves nothing',
+  );
+  const anyway = await call<ConvertEnquiryResponse>(
+    alice,
+    `/enquiries/${secondEnquiry}/convert`,
+    'POST',
+    {
+      firstEvent: {
+        name: 'Engagement',
+        date: '2027-03-11',
+        photographers: [{ photographerId: kiranId }],
+      },
+      allowDoubleBooking: true,
+    },
+  );
+  check(anyway.status === 201, '"Add anyway" books it (201)');
+
+  const dayBefore = await call<EventResponse>(alice, `/projects/${dealProject}/events`, 'POST', {
+    name: 'Mehndi',
+    date: '2027-03-09',
+    photographers: [{ photographerId: kiranId }],
+  });
+  check(dayBefore.status === 201, 'the day before a two-day event is not a clash');
+  const overlapping = await call(alice, `/projects/${dealProject}/events`, 'POST', {
+    name: 'Mehndi again',
+    date: '2027-03-09',
+    days: 2,
+    photographers: [{ photographerId: kiranId }],
+  });
+  check(overlapping.status === 409, 'an event that runs into another of theirs is a clash (409)');
+  const longer = await call(alice, `/events/${dayBefore.body.event.id}`, 'PATCH', { days: 3 });
+  const mehndi = await prisma.event.findUnique({
+    where: { id: dayBefore.body.event.id },
+    select: { days: true },
+  });
+  check(
+    longer.status === 409 && mehndi?.days === 1,
+    'lengthening an event into a clash is refused and changes nothing',
+  );
+
+  const kiranEvents = await call<{
+    events: { name: string; clashesWith: { name: string }[] }[];
+  }>(alice, `/team/${kiranId}/events`);
+  const byName = new Map(kiranEvents.body.events.map((event) => [event.name, event]));
+  check(
+    kiranEvents.status === 200 &&
+      kiranEvents.body.events.map((event) => event.name).join() === 'Mehndi,Sangeet,Engagement' &&
+      byName
+        .get('Sangeet')
+        ?.clashesWith.map((other) => other.name)
+        .join() === 'Engagement' &&
+      byName.get('Mehndi')?.clashesWith.length === 0,
+    "a person's coming events are listed soonest first, with the ones that share a day marked",
+  );
+  check(
+    (await call(bob, `/team/${kiranId}/events`)).status === 404,
+    "another studio cannot read this studio's person's events (404)",
+  );
+
   // --- Pages ---
+  // Counted from what the studio already has, so the checks above can add enquiries freely.
+  const { companyId } = await prisma.enquiry.findUniqueOrThrow({
+    where: { id: enquiryId },
+    select: { companyId: true },
+  });
+  const before = await prisma.enquiry.count({ where: { companyId, deletedAt: null } });
+  const bookedBefore = await prisma.enquiry.count({
+    where: { companyId, deletedAt: null, status: 'BOOKED' },
+  });
   for (let index = 0; index < 52; index += 1) {
     await call(alice, '/enquiries', 'POST', { name: `Page test ${index}` });
   }
@@ -358,14 +490,16 @@ try {
   const ids = [...page1.body.items, ...page2.body.items].map((item) => item.id);
   check(
     page1.body.items.length === 50 &&
-      page2.body.items.length === 4 &&
+      page2.body.items.length === before + 52 - 50 &&
       page2.body.nextCursor === null &&
-      new Set(ids).size === 54,
+      new Set(ids).size === before + 52,
     'the enquiry list comes in pages of 50, newest first, with no row twice',
   );
   const booked = await call<EnquiryListResponse>(alice, '/enquiries?status=BOOKED');
   check(
-    booked.body.items.length === 2 && booked.body.items.every((item) => item.status === 'BOOKED'),
+    booked.body.items.length === bookedBefore &&
+      bookedBefore > 0 &&
+      booked.body.items.every((item) => item.status === 'BOOKED'),
     'the list filters by status',
   );
 } finally {

@@ -16,6 +16,8 @@ export class RequestError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** The server's whole answer, for a refusal that carries more than a sentence (a 409's clashes). */
+    readonly answer: unknown = null,
   ) {
     super(message);
   }
@@ -58,7 +60,7 @@ export async function request(path: string, options: RequestOptions = {}): Promi
       answer && typeof answer === 'object' && 'error' in answer && typeof answer.error === 'string'
         ? answer.error
         : fallback;
-    throw new RequestError(message, response.status);
+    throw new RequestError(message, response.status, answer);
   }
   return response;
 }

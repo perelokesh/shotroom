@@ -59,6 +59,7 @@ model Company {
   events             Event[]
   photographers      Photographer[]
   eventPhotographers EventPhotographer[]
+  activityEvents     ActivityEvent[]
   profile            StudioProfile?
 }
 
@@ -263,10 +264,11 @@ model User {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
-  sessions    Session[]
-  accounts    Account[]
-  memberships Membership[]
-  shareLinks  ShareLink[]
+  sessions       Session[]
+  accounts       Account[]
+  memberships    Membership[]
+  shareLinks     ShareLink[]
+  activityEvents ActivityEvent[]
 }
 
 model Session {
@@ -348,6 +350,8 @@ model Client {
   name      String
   /// Optional. Two visitors who give the same email are the same client.
   email     String?
+  /// Copied from the enquiry when a deal is confirmed. Never logged in full.
+  phone     String?
   createdAt DateTime        @default(now())
   updatedAt DateTime        @updatedAt
   visitors  ClientVisitor[]
@@ -462,9 +466,10 @@ model Project {
   /// Soft delete. Every query for projects must filter on deletedAt: null.
   deletedAt  DateTime?
 
-  events     Event[]
-  shareLinks ShareLink[]
-  images     Image[]
+  events         Event[]
+  shareLinks     ShareLink[]
+  images         Image[]
+  activityEvents ActivityEvent[]
 
   @@index([companyId, status])
   @@index([companyId, date])
@@ -493,8 +498,9 @@ model Event {
   /// Soft delete. Every query for events must filter on deletedAt: null.
   deletedAt DateTime?
 
-  photographers EventPhotographer[]
-  images        Image[]
+  photographers  EventPhotographer[]
+  images         Image[]
+  activityEvents ActivityEvent[]
 
   /// The target of Image's (eventId, projectId) key.
   @@unique([id, projectId])
@@ -505,15 +511,18 @@ model Event {
 /// Someone the studio sends to shoot: staff or a freelancer. They need no login. Turned off with
 /// active = false rather than deleted, so past events still show who shot them.
 model Photographer {
-  id        String   @id @default(uuid(7))
-  companyId String
-  company   Company  @relation(fields: [companyId], references: [id])
-  name      String
-  email     String?
-  phone     String?
-  active    Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id          String   @id @default(uuid(7))
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id])
+  name        String
+  email       String?
+  phone       String?
+  /// What they do (PHOTOGRAPHER, VIDEOGRAPHER, SECOND_SHOOTER, EDITOR, DRONE). Checked by Zod in
+  /// packages/shared, so a new one needs no migration.
+  professions String[] @default([])
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
   events EventPhotographer[]
 
@@ -533,4 +542,41 @@ model EventPhotographer {
 
   @@id([eventId, photographerId])
   @@index([photographerId])
+}
+
+/// One line of the studio's activity log: something a member did, such as confirming a deal or
+/// uploading photos. Written in the same transaction as the change it describes, so a change that
+/// was rolled back leaves no line. Never changed afterwards, except that an upload batch counts up.
+model ActivityEvent {
+  id          String   @id @default(uuid(7))
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id])
+  /// What happened, such as "deal.confirmed". The list, and each kind's payload, is
+  /// activityKindSchema in packages/shared/src/activity.ts. Text, so a new kind needs no migration.
+  kind        String
+  /// The project and event it is about, when there is one. Projects and events are only
+  /// soft-deleted, so these normally stay; SET NULL keeps the line if one is ever removed for good.
+  projectId   String?
+  project     Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  eventId     String?
+  event       Event?   @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  /// The member who did it. Null when no person did (the system) or the account was removed.
+  actorUserId String?
+  actor       User?    @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  /// Writes with the same key in one studio are one line, counted in `count`: every file of one
+  /// upload batch into one project. Null for a line of its own.
+  groupKey    String?
+  /// How many things the line stands for, such as photos in an upload batch. 1 for most kinds.
+  count       Int      @default(1)
+  /// The kind's details, such as a share link's name as it was when it was made.
+  payload     Json     @default("{}")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([companyId, groupKey])
+  /// The log, newest first, a page at a time.
+  @@index([companyId, createdAt, id])
+  /// Filtered by project, or by kind.
+  @@index([companyId, projectId, createdAt])
+  @@index([companyId, kind, createdAt])
 }

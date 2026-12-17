@@ -4,6 +4,7 @@ import rateLimit from '@fastify/rate-limit';
 import { isAllowedOrigin, type Env } from '@shotroom/config';
 import type { Liveness, Readiness } from '@shotroom/shared';
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
+import { registerActivityRoutes, type ActivityRepo } from './activity';
 import {
   createMemberGuard,
   ownerOnly,
@@ -18,6 +19,7 @@ import {
 } from './share-routes';
 import { registerEnquiryRoutes, type EnquiryRepo } from './enquiries';
 import { registerEventRoutes, type EventRepo } from './events';
+import { registerHomeRoutes, type HomeRepo } from './home';
 import { fail } from './http';
 import { registerProjectRoutes, type ProjectRepo } from './projects';
 import { registerStudioProfileRoutes, type StudioProfileDeps } from './studio-profile';
@@ -48,6 +50,10 @@ export interface AppDeps {
   crm?: CrmDeps;
   /** The studio's profile and logo. Needs `accounts` too. */
   profile?: StudioProfileDeps;
+  /** The activity log. Needs `accounts` too. */
+  activity?: ActivityRepo;
+  /** The Home page's lists (GET /home). Needs `accounts` too. */
+  home?: HomeRepo;
 }
 
 const CHECK_TIMEOUT_MS = 2000;
@@ -181,6 +187,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       deps.uploads,
       createStudioGuard(deps.accounts),
       createStudioGuard(deps.accounts, { ownerOnly: true }),
+      createMemberGuard(deps.accounts),
     );
   }
   if (deps.shares) {
@@ -207,6 +214,16 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (!deps.accounts) throw new Error('Profile routes need login: pass `accounts` as well.');
     const member = createMemberGuard(deps.accounts);
     registerStudioProfileRoutes(app, deps.profile, member, ownerOnly(member));
+  }
+
+  if (deps.activity) {
+    if (!deps.accounts) throw new Error('The activity log needs login: pass `accounts` as well.');
+    registerActivityRoutes(app, deps.activity, createMemberGuard(deps.accounts));
+  }
+
+  if (deps.home) {
+    if (!deps.accounts) throw new Error('Home needs login: pass `accounts` as well.');
+    registerHomeRoutes(app, deps.home, createMemberGuard(deps.accounts));
   }
 
   return app;

@@ -42,7 +42,7 @@ export const PROJECT_SELECT = {
   isImported: true,
   createdAt: true,
   updatedAt: true,
-  client: { select: { id: true, name: true, email: true } },
+  client: { select: { id: true, name: true, email: true, phone: true } },
 } satisfies Prisma.ProjectSelect;
 
 export const EVENT_SELECT = {

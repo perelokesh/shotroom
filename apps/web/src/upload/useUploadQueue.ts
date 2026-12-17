@@ -18,15 +18,17 @@ export const PARALLEL_FILES = 3;
 export interface ProjectRef {
   id: string;
   name: string;
+  /** An event of the project the files are filed under, on the event's own page. */
+  event?: { id: string; name: string } | null;
 }
 
 /** Everything the queue does outside itself. Real calls in the app, fakes in tests. */
 export interface UploadQueueDeps {
-  createUpload(file: File, projectId: string): Promise<CreateUploadResponse>;
+  createUpload(file: File, projectId: string, eventId?: string): Promise<CreateUploadResponse>;
   sendFile(
     file: File,
     plan: CreateUploadResponse,
-    hooks: Pick<UploadHooks, 'signal' | 'onProgress'>,
+    hooks: Pick<UploadHooks, 'signal' | 'onProgress' | 'batchId'>,
   ): Promise<void>;
   cancelUpload(imageId: string): Promise<void>;
   deletePhotos(imageIds: string[]): Promise<unknown>;
@@ -106,6 +108,10 @@ export function createUploadQueue(initial: UploadQueueDeps): UploadQueue {
   const files = new Map<number, File>();
   const projects = new Map<number, ProjectRef>();
   const plans = new Map<number, CreateUploadResponse>();
+  /** The batch each file was added in. A retry later still counts in its own batch. */
+  const batches = new Map<number, string>();
+  /** The batch files join while others are still on their way. A new one once the queue is idle. */
+  let currentBatch = crypto.randomUUID();
   const controllers = new Map<number, AbortController>();
   let waiting: number[] = [];
   let running = 0;
@@ -134,20 +140,26 @@ export function createUploadQueue(initial: UploadQueueDeps): UploadQueue {
     const send = (plan: CreateUploadResponse) => {
       plans.set(id, plan);
       update(id, { imageId: plan.imageId });
+      const batchId = batches.get(id);
       return deps.sendFile(file, plan, {
         signal: controller.signal,
         onProgress: (loaded) => update(id, { loaded }),
+        ...(batchId ? { batchId } : {}),
       });
     };
     // The upload's own project, chosen when it was added: a retry or a resume never changes it.
+    // A file saved for one event is not resumed into another: the plan's photo is filed already.
+    const place = target.event ? `${target.id}/${target.event.id}` : target.id;
     const fresh = async () => {
-      const plan = await deps.createUpload(file, target.id);
-      deps.resume.remember(file, target.id, plan);
+      const plan = target.event
+        ? await deps.createUpload(file, target.id, target.event.id)
+        : await deps.createUpload(file, target.id);
+      deps.resume.remember(file, place, plan);
       return plan;
     };
     try {
       const known = plans.get(id);
-      const saved = known ? null : deps.resume.find(file, target.id);
+      const saved = known ? null : deps.resume.find(file, place);
       try {
         await send(known ?? saved ?? (await fresh()));
       } catch (error) {
@@ -200,6 +212,7 @@ export function createUploadQueue(initial: UploadQueueDeps): UploadQueue {
     if (file) deps.resume.forget(file);
     files.delete(id);
     projects.delete(id);
+    batches.delete(id);
     const plan = plans.get(id);
     plans.delete(id);
     set({ uploads: state.uploads.filter((upload) => upload.id !== id) });
@@ -250,10 +263,17 @@ export function createUploadQueue(initial: UploadQueueDeps): UploadQueue {
       const batch = state.pending ?? [];
       if (batch.length === 0) return;
       deps.rememberProject?.(project.id);
+      // The newest batch goes first, in the order the files were picked. Once nothing is running, a
+      // new batch starts the count again; the finished files are in the library by then.
+      const busy = state.uploads.some(
+        (upload) => upload.status === 'waiting' || upload.status === 'uploading',
+      );
+      if (!busy) currentBatch = crypto.randomUUID();
       const added: LocalUpload[] = batch.map((file) => {
         const id = nextId++;
         files.set(id, file);
-        projects.set(id, { id: project.id, name: project.name });
+        batches.set(id, currentBatch);
+        projects.set(id, { id: project.id, name: project.name, event: project.event ?? null });
         waiting.push(id);
         return {
           id,
@@ -263,13 +283,9 @@ export function createUploadQueue(initial: UploadQueueDeps): UploadQueue {
           status: 'waiting',
           loaded: 0,
           project: { id: project.id, name: project.name },
+          ...(project.event ? { event: project.event } : {}),
         };
       });
-      // The newest batch goes first, in the order the files were picked. Once nothing is running, a
-      // new batch starts the count again; the finished files are in the library by then.
-      const busy = state.uploads.some(
-        (upload) => upload.status === 'waiting' || upload.status === 'uploading',
-      );
       set({
         pending: null,
         uploads: [

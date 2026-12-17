@@ -18,6 +18,8 @@ export interface LibraryFilter {
   /** Only photos with this tag, when set. */
   tag: string | null;
   projectId: string | null;
+  /** Only the photos filed under this event, when set. */
+  eventId?: string | null;
 }
 
 /**
@@ -27,6 +29,7 @@ export interface LibraryFilter {
  */
 export function useLibrary(filter: LibraryFilter, onSessionEnded: () => void) {
   const { view, tag, projectId } = filter;
+  const eventId = filter.eventId ?? null;
   const [counts, setCounts] = useState<LibraryCounts>(NO_COUNTS);
   const [tags, setTags] = useState<{ name: string; count: number }[]>([]);
   const [tagReloads, setTagReloads] = useState(0);
@@ -38,9 +41,9 @@ export function useLibrary(filter: LibraryFilter, onSessionEnded: () => void) {
   );
 
   const list = useCursorList<LibraryPhoto, ImageListResponse>({
-    key: `${view}|${tag ?? ''}|${projectId ?? ''}`,
+    key: `${view}|${tag ?? ''}|${projectId ?? ''}|${eventId ?? ''}`,
     load: async (cursor, signal) => {
-      const page = await fetchLibrary(view, cursor, signal, fetch, tag, projectId);
+      const page = await fetchLibrary(view, cursor, signal, fetch, tag, projectId, eventId);
       return { ...page, items: addresses(page.items) };
     },
     idOf: (photo) => photo.id,

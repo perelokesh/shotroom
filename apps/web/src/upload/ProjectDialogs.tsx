@@ -69,12 +69,14 @@ function NoProjects() {
 
 /**
  * Asked before files are sent: which project they belong to. Starts on the page's project, else the
- * last one used, else the most recent. Cancel sends nothing.
+ * last one used, else the most recent. Cancel sends nothing. On an event's page (`pageEvent`) the
+ * project and event are the page's, and the dialog only confirms them.
  */
 export function UploadDialog({
   fileCount,
   projects,
   pageProjectId = null,
+  pageEvent = null,
   onStart,
   onCancel,
 }: {
@@ -82,7 +84,9 @@ export function UploadDialog({
   /** Null while loading. */
   projects: readonly Choice[] | null;
   pageProjectId?: string | null;
-  onStart: (project: Choice) => void;
+  /** The event whose page this is: the files are filed under it, in its project. */
+  pageEvent?: { id: string; name: string } | null;
+  onStart: (project: Choice & { event?: { id: string; name: string } | null }) => void;
   onCancel: () => void;
 }) {
   const dialog = useModal();
@@ -97,10 +101,12 @@ export function UploadDialog({
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    const project = projects?.find((candidate) => candidate.id === value);
+    const project = projects?.find(
+      (candidate) => candidate.id === (pageEvent ? pageProjectId : value),
+    );
     if (!project) return;
     started.current = true;
-    onStart(project);
+    onStart(pageEvent ? { ...project, event: pageEvent } : project);
     dialog.current?.close();
   }
 
@@ -117,7 +123,14 @@ export function UploadDialog({
         <h3 id="upload-dialog-title">Upload {files}</h3>
         {projects === null && <p className="muted">Loading your projects…</p>}
         {projects?.length === 0 && <NoProjects />}
-        {projects && projects.length > 0 && value && (
+        {pageEvent && projects && (
+          <p>
+            Into {pageEvent.name}, in{' '}
+            {projects.find((candidate) => candidate.id === pageProjectId)?.name ?? 'its project'}.
+            You can move them later.
+          </p>
+        )}
+        {!pageEvent && projects && projects.length > 0 && value && (
           <ProjectSelect
             label="Project"
             projects={projects}

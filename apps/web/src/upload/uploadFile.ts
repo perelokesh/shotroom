@@ -25,6 +25,11 @@ export interface UploadHooks {
   /** Bytes of the file that are safely stored or on their way. */
   onProgress: (loadedBytes: number, totalBytes: number) => void;
   signal: AbortSignal;
+  /**
+   * The batch the file was sent in (a random id per batch). The activity log shows one line per
+   * batch and project. Left out: a line of its own.
+   */
+  batchId?: string;
   /** Replaceable in tests. The default uses XMLHttpRequest because fetch cannot report upload progress. */
   putPart?: PutPart;
   /** Replaceable in tests. */
@@ -54,11 +59,19 @@ export async function createUpload(
   file: File,
   projectId: string,
   fetchApi: typeof fetch = fetch,
+  /** An event of the project to file the photo under. */
+  eventId?: string,
 ): Promise<CreateUploadResponse> {
   const firstPartMd5 = file.size <= UPLOAD_PART_SIZE ? await md5Of(file) : undefined;
   return requestJson(createUploadResponseSchema, '/uploads', {
     method: 'POST',
-    body: { projectId, filename: file.name, bytes: file.size, firstPartMd5 },
+    body: {
+      projectId,
+      ...(eventId ? { eventId } : {}),
+      filename: file.name,
+      bytes: file.size,
+      firstPartMd5,
+    },
     fetchApi,
   });
 }
@@ -167,7 +180,7 @@ export async function sendFile(
     .map(([partNumber, etag]) => ({ partNumber, etag }));
   await request(`/uploads/${plan.imageId}/complete`, {
     method: 'POST',
-    body: { parts },
+    body: hooks.batchId ? { parts, batchId: hooks.batchId } : { parts },
     signal,
     fetchApi,
   });

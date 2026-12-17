@@ -33,7 +33,7 @@ const project: ProjectDetail = {
   status: 'PLANNED',
   date: null,
   notes: null,
-  client: { id: ID, name: 'Priya & Arjun', email: null },
+  client: { id: ID, name: 'Priya & Arjun', email: null, phone: null },
   isImported: false,
   enquiryId: ID,
   createdAt: NOW,
@@ -60,8 +60,15 @@ const photographer: Photographer = {
   name: 'Ravi',
   email: null,
   phone: null,
+  professions: ['PHOTOGRAPHER'],
   active: true,
   createdAt: NOW,
+};
+
+const clash = {
+  photographer: { id: ID, name: 'Ravi' },
+  event: { id: ID, name: 'Reception', date: '2027-02-13', days: 1 },
+  project: { id: ID, name: 'Mehta wedding' },
 };
 
 /** Repos that write down every call and answer from `answers`, which a test may change. */
@@ -83,6 +90,7 @@ function recordingRepos() {
     >,
     projectRemoval: { kind: 'deleted' } as Awaited<ReturnType<CrmDeps['projects']['remove']>>,
     photographer: photographer as Photographer | null,
+    personEvents: [] as Awaited<ReturnType<CrmDeps['team']['events']>>,
   };
   const record =
     <T>(method: string, answer: () => T) =>
@@ -115,6 +123,7 @@ function recordingRepos() {
       list: record('team.list', empty),
       create: record('team.create', () => photographer),
       update: record('team.update', () => answers.photographer),
+      events: record('team.events', () => answers.personEvents),
     },
   };
   return { crm, calls, answers };
@@ -345,7 +354,82 @@ describe('answers', () => {
     const response = await send('POST', `/enquiries/${ID}/convert`, { projectName: 'P & A' });
     expect(response.statusCode).toBe(201);
     expect(response.json()).toMatchObject({ enquiry: { status: 'BOOKED' }, project: { id: ID } });
-    expect(called('enquiries.convert')[0]?.args).toEqual(['studio-alice', ID, 'P & A']);
+    expect(called('enquiries.convert')[0]?.args).toEqual([
+      'studio-alice',
+      ID,
+      { projectName: 'P & A' },
+      'alice',
+    ]);
+  });
+
+  it('confirming a deal passes the client, the first event and its team on, cleaned', async () => {
+    await send('POST', `/enquiries/${ID}/convert`, {
+      client: { name: ' Priya ', email: 'PRIYA@Example.com', phone: '' },
+      firstEvent: {
+        name: 'Haldi',
+        date: '2027-02-13',
+        photographers: [{ photographerId: ID, role: 'Lead' }],
+      },
+    });
+    expect(called('enquiries.convert')[0]?.args[2]).toEqual({
+      client: { name: 'Priya', email: 'priya@example.com', phone: null },
+      firstEvent: {
+        name: 'Haldi',
+        date: '2027-02-13',
+        photographers: [{ photographerId: ID, role: 'Lead' }],
+      },
+    });
+  });
+
+  it('a double booking answers 409 with the clashes, for events and for a confirmed deal', async () => {
+    repos.answers.event = { kind: 'double-booked', clashes: [clash] };
+    const added = await send('POST', `/projects/${ID}/events`, {
+      name: 'Haldi',
+      date: '2027-02-13',
+    });
+    expect(added.statusCode).toBe(409);
+    expect(added.json()).toEqual({
+      error:
+        'Ravi is already on another event that day. Add anyway, or change the date or the team.',
+      clashes: [clash],
+    });
+    const changed = await send('PATCH', `/events/${ID}`, { date: '2027-02-13' });
+    expect(changed.statusCode).toBe(409);
+    repos.answers.convert = { kind: 'double-booked', clashes: [clash] };
+    const deal = await send('POST', `/enquiries/${ID}/convert`, {
+      firstEvent: { name: 'Haldi', photographers: [{ photographerId: ID }] },
+    });
+    expect(deal.statusCode).toBe(409);
+    expect(deal.json().clashes).toEqual([clash]);
+  });
+
+  it('"Add anyway" sends allowDoubleBooking, which the repo gets', async () => {
+    await send('POST', `/projects/${ID}/events`, { name: 'Haldi', allowDoubleBooking: true });
+    expect(called('events.create')[0]?.args[2]).toMatchObject({ allowDoubleBooking: true });
+  });
+
+  it("lists a person's events for any member, and 404 for someone not on the team", async () => {
+    const response = await send('GET', `/team/${ID}/events`);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ events: [] });
+    expect(called('team.events')[0]?.args.slice(0, 2)).toEqual(['studio-alice', ID]);
+    repos.answers.personEvents = null;
+    expect((await send('GET', `/team/${ID}/events`)).statusCode).toBe(404);
+    expect((await send('GET', '/team/not-an-id/events')).statusCode).toBe(404);
+  });
+
+  it('refuses a profession it does not know, and keeps the ones it does', async () => {
+    const bad = await send('POST', '/team', { name: 'Ravi', professions: ['DJ'] });
+    expect(bad.statusCode).toBe(400);
+    await send('POST', '/team', { name: 'Ravi', professions: ['VIDEOGRAPHER', 'DRONE'] });
+    expect(called('team.create')[0]?.args[1]).toMatchObject({
+      professions: ['VIDEOGRAPHER', 'DRONE'],
+    });
+  });
+
+  it('names who added an event, for the activity log', async () => {
+    await send('POST', `/projects/${ID}/events`, { name: 'Haldi' });
+    expect(called('events.create')[0]?.args[3]).toBe('alice');
   });
 
   it('a second conversion answers 409', async () => {

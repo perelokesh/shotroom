@@ -3,7 +3,12 @@
 import type { Db, Prisma } from '@shotroom/db';
 import {
   createPhotographerRequestSchema,
+  eventsOverlap,
+  photographerProfessionSchema,
   updatePhotographerRequestSchema,
+  type PhotographerEvent,
+  type PhotographerEventsResponse,
+  type PhotographerProfession,
   type CreatePhotographerRequest,
   type NewPhotographer,
   type Photographer,
@@ -22,6 +27,7 @@ import {
   parseBody,
   readCursor,
   sendPage,
+  toDay,
   toPage,
   type Page,
 } from './crm-common';
@@ -33,6 +39,7 @@ const PHOTOGRAPHER_SELECT = {
   name: true,
   email: true,
   phone: true,
+  professions: true,
   active: true,
   createdAt: true,
 } satisfies Prisma.PhotographerSelect;
@@ -40,8 +47,19 @@ const PHOTOGRAPHER_SELECT = {
 type PhotographerRow = Prisma.PhotographerGetPayload<{ select: typeof PHOTOGRAPHER_SELECT }>;
 
 function toPhotographer(row: PhotographerRow): Photographer {
-  return { ...row, createdAt: row.createdAt.toISOString() };
+  return {
+    ...row,
+    // The column is plain text: a value this version does not know is left out, not shown.
+    professions: row.professions.filter(
+      (value): value is PhotographerProfession =>
+        photographerProfessionSchema.safeParse(value).success,
+    ),
+    createdAt: row.createdAt.toISOString(),
+  };
 }
+
+/** The most events GET /team/:id/events lists. */
+export const PHOTOGRAPHER_EVENTS_LIMIT = 100;
 
 export interface TeamRepo {
   list(query: {
@@ -58,6 +76,15 @@ export interface TeamRepo {
     photographerId: string,
     change: PhotographerChange,
   ): Promise<Photographer | null>;
+  /**
+   * Their live events from `today` on (soonest first), then the ones with no date, each with the
+   * others of theirs it shares a day with. Null when the studio has no such photographer.
+   */
+  events(
+    companyId: string,
+    photographerId: string,
+    today: string,
+  ): Promise<PhotographerEvent[] | null>;
 }
 
 export function createPrismaTeamRepo(prisma: Db): TeamRepo {
@@ -91,6 +118,58 @@ export function createPrismaTeamRepo(prisma: Db): TeamRepo {
         select: PHOTOGRAPHER_SELECT,
       });
       return row ? toPhotographer(row) : null;
+    },
+
+    async events(companyId, photographerId, today) {
+      const person = await prisma.photographer.findFirst({
+        where: { id: photographerId, companyId },
+        select: { id: true },
+      });
+      if (!person) return null;
+      // Started before today but still running is upcoming too: look back as far as one can run.
+      const from = new Date(`${today}T00:00:00.000Z`);
+      from.setUTCDate(from.getUTCDate() - 13);
+      const rows = await prisma.eventPhotographer.findMany({
+        where: {
+          companyId,
+          photographerId,
+          event: {
+            deletedAt: null,
+            project: { deletedAt: null },
+            OR: [{ date: null }, { date: { gte: from } }],
+          },
+        },
+        select: {
+          role: true,
+          event: {
+            select: {
+              id: true,
+              name: true,
+              date: true,
+              days: true,
+              startTime: true,
+              location: true,
+              project: { select: { id: true, name: true } },
+            },
+          },
+        },
+        orderBy: [{ event: { date: { sort: 'asc', nulls: 'last' } } }, { event: { name: 'asc' } }],
+        take: PHOTOGRAPHER_EVENTS_LIMIT,
+      });
+      const events = rows
+        .map(({ role, event }) => ({ ...event, date: toDay(event.date), role }))
+        .filter((event) => {
+          if (!event.date) return true;
+          const last = new Date(`${event.date}T00:00:00.000Z`);
+          last.setUTCDate(last.getUTCDate() + event.days - 1);
+          return last.toISOString().slice(0, 10) >= today;
+        });
+      return events.map((event) => ({
+        ...event,
+        clashesWith: events
+          .filter((other) => other.id !== event.id && eventsOverlap(event, other))
+          .map((other) => ({ id: other.id, name: other.name, projectName: other.project.name })),
+      }));
     },
   };
 }
@@ -133,6 +212,20 @@ export function registerTeamRoutes(
       if (!data) return reply;
       const photographer = await repo.create(member.companyId, data);
       return reply.code(201).send({ photographer });
+    },
+  );
+
+  // Any member: who is shooting what, and where someone is on two events at once.
+  app.get<{ Params: { id: string } }>(
+    '/team/:id/events',
+    async (request, reply): Promise<PhotographerEventsResponse | FastifyReply> => {
+      const member = await guard(request, reply);
+      if (!member) return reply;
+      const { id } = request.params;
+      const today = new Date().toISOString().slice(0, 10);
+      const events = UUID.test(id) ? await repo.events(member.companyId, id, today) : null;
+      if (!events) return fail(reply, 404, 'Photographer not found.');
+      return { events };
     },
   );
 

@@ -90,6 +90,32 @@ describe('createUploadQueue', () => {
     ]);
   });
 
+  it('gives the files of one batch one batch id, and the next batch a new one', async () => {
+    const held = gate();
+    const batchOf = new Map<string, string | undefined>();
+    const { add } = setup({
+      sendFile: vi.fn(async (f: File, _p: CreateUploadResponse, hooks) => {
+        batchOf.set(f.name, hooks.batchId);
+        if (f.name === 'a.jpg') await held.promise;
+      }),
+    });
+    add(file('a.jpg'), file('b.jpg'));
+    await flush();
+    // Added while a.jpg is still on its way: the same batch.
+    add(file('c.jpg'));
+    await flush();
+    held.open();
+    await flush();
+    // Added once the queue is idle: a new batch.
+    add(file('d.jpg'));
+    await flush();
+    const first = batchOf.get('a.jpg');
+    expect(first).toMatch(/^[0-9a-f-]{36}$/);
+    expect([batchOf.get('b.jpg'), batchOf.get('c.jpg')]).toEqual([first, first]);
+    expect(batchOf.get('d.jpg')).toMatch(/^[0-9a-f-]{36}$/);
+    expect(batchOf.get('d.jpg')).not.toBe(first);
+  });
+
   it('sends three files at a time, and the next starts when one ends', async () => {
     const gates = new Map<string, ReturnType<typeof gate>>();
     const { add, statuses } = setup({
@@ -130,6 +156,26 @@ describe('createUploadQueue', () => {
     expect(statuses()).toEqual(['done']);
     expect(tries).toEqual(['img-1', 'img-1']);
     expect(deps.createUpload).toHaveBeenCalledTimes(1);
+  });
+
+  it('files the uploads of an event page under that event, and resumes them only there', async () => {
+    const resume = { ...memoryResume(), find: vi.fn(() => null), remember: vi.fn() };
+    const { deps, queue } = setup({ resume });
+    queue.offer([file('a.jpg')]);
+    queue.start({ ...project, event: { id: 'e1', name: 'Sangeet' } });
+    await flush();
+    expect(deps.createUpload).toHaveBeenCalledWith(expect.anything(), 'p1', 'e1');
+    expect(resume.find).toHaveBeenCalledWith(expect.anything(), 'p1/e1');
+    expect(resume.remember).toHaveBeenCalledWith(expect.anything(), 'p1/e1', expect.anything());
+    expect(queue.getState().uploads[0]?.event).toEqual({ id: 'e1', name: 'Sangeet' });
+  });
+
+  it('sends no event for a project upload', async () => {
+    const { deps, add, queue } = setup();
+    add(file('a.jpg'));
+    await flush();
+    expect(deps.createUpload).toHaveBeenCalledWith(expect.anything(), 'p1');
+    expect(queue.getState().uploads[0]?.event).toBeUndefined();
   });
 
   it('continues from a plan saved before the page was closed', async () => {

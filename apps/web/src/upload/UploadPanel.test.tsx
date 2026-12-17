@@ -103,6 +103,52 @@ describe('UploadPanel', () => {
     expect(libraryRequests).toHaveLength(2);
   });
 
+  it("on an event's page, shows that event's photos and files new ones under it", async () => {
+    const libraryRequests: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/tags') return Response.json({ tags: [] });
+        libraryRequests.push(url);
+        const counts = { all: 0, processing: 0, attention: 0, deleted: 0 };
+        return Response.json({ items: [], nextCursor: null, counts });
+      }),
+    );
+    const createUpload = vi.fn(
+      async (): Promise<CreateUploadResponse> =>
+        ({ imageId: 'img-1', uploadId: 'u', partSize: 1024, partCount: 1 }) as never,
+    );
+    const uploads = {
+      createUpload,
+      sendFile: async () => {},
+      cancelUpload: async () => {},
+      deletePhotos: async () => 0,
+      resume: createResumeStore(null),
+    };
+    const { container } = render(
+      <MemoryRouter>
+        <UploadPanel
+          onSessionEnded={() => {}}
+          project={{ id: 'p1', name: 'Wedding' }}
+          event={{ id: 'e1', name: 'Sangeet' }}
+          uploads={uploads}
+        />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole('heading', { name: 'Photos of Sangeet' })).toBeTruthy();
+    await waitFor(() => expect(libraryRequests).toHaveLength(1));
+    expect(new URL(libraryRequests[0]!, 'http://x').searchParams.get('eventId')).toBe('e1');
+
+    const input = container.querySelector<HTMLInputElement>('input[type=file]')!;
+    await userEvent.upload(input, [new File(['x'], 'IMG_1.jpg')]);
+    const dialog = await screen.findByRole('dialog');
+    await screen.findByText('Into Sangeet, in Wedding. You can move them later.');
+    expect(dialog.querySelector('select')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Upload 1 photo' }));
+    await waitFor(() => expect(createUpload).toHaveBeenCalledWith(expect.anything(), 'p1', 'e1'));
+  });
+
   it('offers RAW and JPEG files only in the file picker', async () => {
     vi.stubGlobal(
       'fetch',

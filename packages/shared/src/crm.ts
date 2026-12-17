@@ -89,9 +89,10 @@ export type EnquiryResponse = z.infer<typeof enquiryResponseSchema>;
 export const enquiryListResponseSchema = page(enquirySchema);
 export type EnquiryListResponse = z.infer<typeof enquiryListResponseSchema>;
 
-/** Turning an enquiry into a booked project. The name defaults to the enquiry's. */
-export const convertEnquiryRequestSchema = z.object({ projectName: name.optional() });
-export type ConvertEnquiryRequest = z.input<typeof convertEnquiryRequestSchema>;
+/** A booked enquiry's project name: "Priya & Arjun, Wedding", or just the name. */
+export function defaultProjectNameOf(enquiry: { name: string; eventType: string | null }): string {
+  return enquiry.eventType ? `${enquiry.name}, ${enquiry.eventType}` : enquiry.name;
+}
 
 // --- Projects ----------------------------------------------------------------------------------
 
@@ -114,6 +115,7 @@ export const projectClientSchema = z.object({
   id: z.string(),
   name: z.string(),
   email: z.string().nullable(),
+  phone: z.string().nullable(),
 });
 
 export const projectSchema = z.object({
@@ -134,10 +136,26 @@ export type Project = z.infer<typeof projectSchema>;
 
 // --- Team --------------------------------------------------------------------------------------
 
+/** What a person on the team does. One person can do several. */
+export const PHOTOGRAPHER_PROFESSIONS = [
+  'PHOTOGRAPHER',
+  'VIDEOGRAPHER',
+  'SECOND_SHOOTER',
+  'EDITOR',
+  'DRONE',
+] as const;
+export const photographerProfessionSchema = z.enum(PHOTOGRAPHER_PROFESSIONS);
+export type PhotographerProfession = z.infer<typeof photographerProfessionSchema>;
+const professions = z
+  .array(photographerProfessionSchema)
+  .max(PHOTOGRAPHER_PROFESSIONS.length)
+  .refine((list) => new Set(list).size === list.length, 'each profession once');
+
 export const createPhotographerRequestSchema = z.object({
   name,
   email,
   phone: optionalText(40),
+  professions: professions.optional(),
 });
 export type CreatePhotographerRequest = z.input<typeof createPhotographerRequestSchema>;
 export type NewPhotographer = z.output<typeof createPhotographerRequestSchema>;
@@ -148,6 +166,7 @@ export const updatePhotographerRequestSchema = z
     name: name.optional(),
     email,
     phone: optionalText(40),
+    professions: professions.optional(),
     active: z.boolean().optional(),
   })
   .refine(changesSomething, CHANGE_NOTHING);
@@ -159,6 +178,7 @@ export const photographerSchema = z.object({
   name: z.string(),
   email: z.string().nullable(),
   phone: z.string().nullable(),
+  professions: z.array(photographerProfessionSchema),
   active: z.boolean(),
   createdAt: z.iso.datetime(),
 });
@@ -202,6 +222,11 @@ const eventFields = {
   location: optionalText(200),
   notes: optionalText(5000),
   photographers: assignments.optional(),
+  /**
+   * Save even though a photographer is on another event on one of these days. Without it such a save
+   * answers 409 with the clashes (doubleBookingResponseSchema), so the studio can decide.
+   */
+  allowDoubleBooking: z.boolean().optional(),
 };
 
 export const createEventRequestSchema = z.object(eventFields);
@@ -210,7 +235,7 @@ export type NewEvent = z.output<typeof createEventRequestSchema>;
 
 export const updateEventRequestSchema = z
   .object({ ...eventFields, name: eventFields.name.optional() })
-  .refine(changesSomething, CHANGE_NOTHING);
+  .refine(({ allowDoubleBooking: _, ...change }) => changesSomething(change), CHANGE_NOTHING);
 export type UpdateEventRequest = z.input<typeof updateEventRequestSchema>;
 export type EventEdit = z.output<typeof updateEventRequestSchema>;
 
@@ -239,6 +264,64 @@ export type ProjectEvent = z.infer<typeof eventSchema>;
 export const eventResponseSchema = z.object({ event: eventSchema });
 export type EventResponse = z.infer<typeof eventResponseSchema>;
 
+/** A photographer already on another event that shares a day with the one being saved. */
+export const eventClashSchema = z.object({
+  photographer: z.object({ id: z.string(), name: z.string() }),
+  event: z.object({
+    id: z.string(),
+    name: z.string(),
+    date: calendarDaySchema,
+    days: z.number().int(),
+  }),
+  project: z.object({ id: z.string(), name: z.string() }),
+});
+export type EventClash = z.infer<typeof eventClashSchema>;
+
+/** The 409 answer to an event save that would double-book someone. */
+export const doubleBookingResponseSchema = z.object({
+  error: z.string(),
+  clashes: z.array(eventClashSchema).min(1),
+});
+export type DoubleBookingResponse = z.infer<typeof doubleBookingResponseSchema>;
+
+/** One event a person on the team is on, and the other events of theirs it shares a day with. */
+export const photographerEventSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  date: calendarDaySchema.nullable(),
+  days: z.number().int(),
+  startTime: z.string().nullable(),
+  location: z.string().nullable(),
+  role: z.string().nullable(),
+  project: z.object({ id: z.string(), name: z.string() }),
+  clashesWith: z.array(z.object({ id: z.string(), name: z.string(), projectName: z.string() })),
+});
+export type PhotographerEvent = z.infer<typeof photographerEventSchema>;
+
+/** GET /team/:id/events: their events from today on, soonest first, then the undated ones. */
+export const photographerEventsResponseSchema = z.object({
+  events: z.array(photographerEventSchema),
+});
+export type PhotographerEventsResponse = z.infer<typeof photographerEventsResponseSchema>;
+
+/** The days an event covers, as [first, last], or null when it has no date. */
+export function eventDays(event: { date: string | null; days: number }): [string, string] | null {
+  if (!event.date) return null;
+  const last = new Date(`${event.date}T00:00:00.000Z`);
+  last.setUTCDate(last.getUTCDate() + Math.max(1, event.days) - 1);
+  return [event.date, last.toISOString().slice(0, 10)];
+}
+
+/** True when two dated events share at least one day. */
+export function eventsOverlap(
+  a: { date: string | null; days: number },
+  b: { date: string | null; days: number },
+): boolean {
+  const first = eventDays(a);
+  const second = eventDays(b);
+  return !!first && !!second && first[0] <= second[1] && second[0] <= first[1];
+}
+
 // --- Projects, with their events ---------------------------------------------------------------
 
 export const projectDetailSchema = projectSchema.extend({ events: z.array(eventSchema) });
@@ -254,6 +337,21 @@ export type DeleteProjectBlocked = z.infer<typeof deleteProjectBlockedSchema>;
 export type ProjectResponse = z.infer<typeof projectResponseSchema>;
 export const projectListResponseSchema = page(projectSchema);
 export type ProjectListResponse = z.infer<typeof projectListResponseSchema>;
+
+/**
+ * Turning an enquiry into a booked project, in one step. The project name defaults to the enquiry's.
+ * `client` defaults to the enquiry's name, email and phone; a client of the studio with the same
+ * email is reused as it is. `firstEvent` adds the project's first event and who shoots it.
+ */
+export const convertEnquiryRequestSchema = z.object({
+  projectName: name.optional(),
+  client: z.object({ name, email, phone: optionalText(40) }).optional(),
+  firstEvent: z.object(eventFields).omit({ allowDoubleBooking: true }).optional(),
+  /** As for events: book the first event's team even where they are on another event that day. */
+  allowDoubleBooking: z.boolean().optional(),
+});
+export type ConvertEnquiryRequest = z.input<typeof convertEnquiryRequestSchema>;
+export type DealConfirmation = z.output<typeof convertEnquiryRequestSchema>;
 
 export const convertEnquiryResponseSchema = z.object({
   enquiry: enquirySchema,

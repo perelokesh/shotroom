@@ -16,7 +16,9 @@
     "verify:unfinished": "tsx --env-file=../../.env scripts/verify-unfinished.ts",
     "seed:demo": "tsx --env-file=../../.env scripts/seed-demo.ts",
     "verify:sharing": "tsx --env-file=../../.env scripts/verify-sharing.ts",
-    "verify:crm": "tsx --env-file=../../.env scripts/verify-crm.ts"
+    "verify:crm": "tsx --env-file=../../.env scripts/verify-crm.ts",
+    "verify:activity": "tsx --env-file=../../.env scripts/verify-activity.ts",
+    "verify:home": "tsx --env-file=../../.env scripts/verify-home.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1181.0",

@@ -19,6 +19,11 @@ export async function uploadSmallFile(
   client: Pick<Client, 'call'>,
   path: string,
   projectId: string,
+  /**
+   * batchId: the browser's random id for the batch the file is part of (the activity log).
+   * eventId: an event of the project to file the photo under.
+   */
+  options: { batchId?: string; eventId?: string } = {},
 ): Promise<string> {
   const body = await readFile(path);
   if (body.length > UPLOAD_PART_SIZE) throw new Error(`${path} is too big for uploadSmallFile`);
@@ -26,7 +31,12 @@ export async function uploadSmallFile(
   const plan = await json<{ imageId: string }>(
     await client.call('/uploads', {
       method: 'POST',
-      body: JSON.stringify({ projectId, filename: basename(path), bytes: body.length }),
+      body: JSON.stringify({
+        projectId,
+        ...(options.eventId ? { eventId: options.eventId } : {}),
+        filename: basename(path),
+        bytes: body.length,
+      }),
     }),
   );
   const checksum = md5(body);
@@ -39,7 +49,10 @@ export async function uploadSmallFile(
   await json(
     await client.call(`/uploads/${plan.imageId}/complete`, {
       method: 'POST',
-      body: JSON.stringify({ parts: [{ partNumber: 1, etag }] }),
+      body: JSON.stringify({
+        parts: [{ partNumber: 1, etag }],
+        ...(options.batchId ? { batchId: options.batchId } : {}),
+      }),
     }),
   );
   return plan.imageId;

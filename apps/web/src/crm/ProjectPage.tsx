@@ -1,9 +1,11 @@
 import type { ProjectDetail } from '@shotroom/shared';
 import { useEffect, useState } from 'react';
-import { Link, NavLink, useParams } from 'react-router';
+import { Link, NavLink, useNavigate, useParams, useSearchParams } from 'react-router';
 import { SessionEndedError } from '../photos/api';
-import { RequestError } from '../shares/api';
+import { RequestError } from '../api/http';
 import { ShareDialog } from '../shares/ShareDialog';
+import { handOverFiles } from '../upload/handOver';
+import { AddPhotosButton } from '../upload/UploadDropZone';
 import { UploadPanel } from '../upload/UploadPanel';
 import { Button, ButtonLink } from '../ui/Button';
 import { Chip } from '../ui/ChipToggle';
@@ -48,10 +50,14 @@ function ProjectView({
   onSessionEnded: () => void;
 }) {
   const [load, setLoad] = useState<Load>({ kind: 'loading' });
+  // ?event=<id>, from a line of the activity log: that event's row is marked.
+  const [params] = useSearchParams();
+  const highlighted = params.get('event');
   const [share, setShare] = useState<
     { kind: 'closed' } | { kind: 'finding' } | { kind: 'open'; imageIds: string[] }
   >({ kind: 'closed' });
   const [shareNote, setShareNote] = useState<string | null>(null);
+  const navigate = useNavigate();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -137,6 +143,15 @@ function ProjectView({
           >
             {share.kind === 'finding' ? 'Finding photos…' : 'Share gallery'}
           </Button>
+          {/* On the Photos tab the library has its own "Add photos". */}
+          {tab === 'overview' && (
+            <AddPhotosButton
+              onFiles={(files) => {
+                handOverFiles(project.id, files);
+                void navigate(`/projects/${project.id}/photos`);
+              }}
+            />
+          )}
           <ButtonLink to={`/projects/${project.id}/events/new`}>Add event</ButtonLink>
         </div>
       </header>
@@ -176,12 +191,22 @@ function ProjectView({
                   caption="Events"
                   rows={project.events}
                   rowKey={(event) => event.id}
+                  selectedKey={highlighted}
+                  rowLabel={(event) => `${event.name}, open the event and its photos`}
+                  onRowActivate={(event) =>
+                    void navigate(`/projects/${project.id}/events/${event.id}`)
+                  }
                   columns={[
                     { key: 'name', header: 'Event', cell: (event) => event.name },
                     {
                       key: 'date',
                       header: 'Date',
-                      cell: (event) => (event.date ? formatEventDays(event.date, event.days) : '–'),
+                      cell: (event) =>
+                        event.date ? (
+                          <span className="nowrap">{formatEventDays(event.date, event.days)}</span>
+                        ) : (
+                          '–'
+                        ),
                     },
                     { key: 'start', header: 'Start', cell: (event) => event.startTime ?? '–' },
                     { key: 'place', header: 'Place', cell: (event) => event.location ?? '–' },
@@ -195,7 +220,12 @@ function ProjectView({
                           <ul className="crm-chips" aria-label={`Photographers for ${event.name}`}>
                             {event.photographers.map((person) => (
                               <li key={person.id}>
-                                <Chip>{person.name}</Chip>
+                                <Chip>
+                                  {person.name}
+                                  {person.role && (
+                                    <span className="ui-chip-role">, {person.role}</span>
+                                  )}
+                                </Chip>
                               </li>
                             ))}
                           </ul>
@@ -212,6 +242,8 @@ function ProjectView({
                 {project.client?.name ?? 'No client'}
               </div>
               <dl className="crm-facts" style={{ margin: 0 }}>
+                <dt>Phone</dt>
+                <dd>{project.client?.phone ?? '–'}</dd>
                 <dt>Email</dt>
                 <dd>{project.client?.email ?? '–'}</dd>
                 <dt>Status</dt>
