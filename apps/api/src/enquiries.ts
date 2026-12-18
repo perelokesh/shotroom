@@ -4,11 +4,14 @@ import type { Db, Prisma } from '@shotroom/db';
 import {
   convertEnquiryRequestSchema,
   createEnquiryRequestSchema,
+  defaultProjectNameOf,
   enquiryStatusSchema,
   updateEnquiryRequestSchema,
   type ConvertEnquiryRequest,
   type ConvertEnquiryResponse,
   type CreateEnquiryRequest,
+  type DealConfirmation,
+  type EventClash,
   type Enquiry,
   type EnquiryListResponse,
   type EnquiryResponse,
@@ -36,6 +39,14 @@ import {
 } from './crm-common';
 import { fail } from './http';
 import type { PageCursor } from './images';
+import { recordActivity } from './activity';
+import {
+  UNKNOWN_PHOTOGRAPHER,
+  assignmentRows,
+  canAssign,
+  doubleBooking,
+  findClashes,
+} from './events';
 import { findProject } from './projects';
 
 const ENQUIRY_SELECT = {
@@ -75,7 +86,11 @@ export type EnquiryUpdate =
 export type EnquiryConversion =
   | { kind: 'converted'; enquiry: Enquiry; project: ProjectDetail }
   | { kind: 'missing' }
-  | { kind: 'already-converted' };
+  | { kind: 'already-converted' }
+  /** A photographer of the first event is not on the studio's team. Nothing was saved. */
+  | { kind: 'unknown-photographer' }
+  /** Someone on the first event is on another event that day. Nothing was saved. */
+  | { kind: 'double-booked'; clashes: EventClash[] };
 
 export interface EnquiryRepo {
   list(query: {
@@ -89,14 +104,24 @@ export interface EnquiryRepo {
   update(companyId: string, enquiryId: string, change: EnquiryChange): Promise<EnquiryUpdate>;
   /**
    * In one transaction: finds the studio's client with the enquiry's email (or makes one), makes a
-   * project for that client linked to the enquiry, and marks the enquiry BOOKED. Only once.
+   * project for that client linked to the enquiry, and marks the enquiry BOOKED. Only once. The
+   * activity log gets a "deal confirmed" line in the same transaction, naming `actorUserId`.
+   *
+   * `deal` may name the project, give the client's details (otherwise the enquiry's), and add the
+   * first event with its team, which is checked for double booking first.
    */
-  convert(companyId: string, enquiryId: string, projectName?: string): Promise<EnquiryConversion>;
+  convert(
+    companyId: string,
+    enquiryId: string,
+    deal?: DealConfirmation,
+    actorUserId?: string,
+  ): Promise<EnquiryConversion>;
 }
 
 /** "Priya & Arjun, Wedding", or just the name when the kind of shoot is not known. */
 export function defaultProjectName(enquiry: { name: string; eventType: string | null }): string {
-  return enquiry.eventType ? `${enquiry.name}, ${enquiry.eventType}` : enquiry.name;
+  // The web app's "Confirm deal" form offers the same name.
+  return defaultProjectNameOf(enquiry);
 }
 
 export function createPrismaEnquiryRepo(prisma: Db): EnquiryRepo {
@@ -145,15 +170,33 @@ export function createPrismaEnquiryRepo(prisma: Db): EnquiryRepo {
       return enquiry ? { kind: 'updated', enquiry } : { kind: 'missing' };
     },
 
-    async convert(companyId, enquiryId, projectName) {
+    async convert(companyId, enquiryId, deal = {}, actorUserId) {
+      const { projectName, firstEvent, allowDoubleBooking } = deal;
       let projectId: string;
       try {
         const outcome = await prisma.$transaction(async (tx) => {
           const enquiry = await tx.enquiry.findFirst({
             where: { id: enquiryId, companyId, deletedAt: null },
-            select: { name: true, email: true, eventType: true, eventDate: true },
+            select: { name: true, email: true, phone: true, eventType: true, eventDate: true },
           });
           if (!enquiry) return { kind: 'missing' as const };
+
+          // The first event's team is checked before anything is written, so a refusal saves nothing.
+          const crew = firstEvent?.photographers ?? [];
+          if (firstEvent) {
+            if (!(await canAssign(tx, companyId, crew))) {
+              return { kind: 'unknown-photographer' as const };
+            }
+            if (!allowDoubleBooking) {
+              const clashes = await findClashes(
+                tx,
+                companyId,
+                { date: firstEvent.date ?? null, days: firstEvent.days ?? 1 },
+                crew.map((item) => item.photographerId),
+              );
+              if (clashes.length > 0) return { kind: 'double-booked' as const, clashes };
+            }
+          }
           // Claims the enquiry. A second conversion running at the same moment waits for this row
           // and then finds it BOOKED, so only one project is ever made.
           const claimed = await tx.enquiry.updateMany({
@@ -162,17 +205,20 @@ export function createPrismaEnquiryRepo(prisma: Db): EnquiryRepo {
           });
           if (claimed.count === 0) return { kind: 'already-converted' as const };
 
-          // The same email in one studio is the same client (stored in lower case on both sides).
-          const client = enquiry.email
+          // The same email in one studio is the same client (stored in lower case on both sides),
+          // reused as it is.
+          const details = deal.client ?? enquiry;
+          const contact = { name: details.name, phone: details.phone ?? null };
+          const client = details.email
             ? await tx.client.upsert({
-                where: { companyId_email: { companyId, email: enquiry.email } },
-                create: { companyId, name: enquiry.name, email: enquiry.email },
+                where: { companyId_email: { companyId, email: details.email } },
+                create: { companyId, ...contact, email: details.email },
                 update: {},
-                select: { id: true },
+                select: { id: true, name: true },
               })
             : await tx.client.create({
-                data: { companyId, name: enquiry.name },
-                select: { id: true },
+                data: { companyId, ...contact },
+                select: { id: true, name: true },
               });
           const project = await tx.project.create({
             data: {
@@ -180,10 +226,39 @@ export function createPrismaEnquiryRepo(prisma: Db): EnquiryRepo {
               clientId: client.id,
               enquiryId,
               name: projectName ?? defaultProjectName(enquiry),
-              date: enquiry.eventDate,
+              date: firstEvent?.date ? fromDay(firstEvent.date) : enquiry.eventDate,
             },
             select: { id: true },
           });
+          const actor = actorUserId ? { userId: actorUserId } : null;
+          await recordActivity(tx, {
+            kind: 'deal.confirmed',
+            companyId,
+            projectId: project.id,
+            actor,
+            payload: { enquiryId, clientName: client.name },
+          });
+          if (firstEvent) {
+            const { photographers: _, date, ...fields } = firstEvent;
+            const event = await tx.event.create({
+              data: {
+                ...fields,
+                date: fromDay(date),
+                companyId,
+                projectId: project.id,
+                photographers: { create: assignmentRows(companyId, crew) },
+              },
+              select: { id: true, name: true },
+            });
+            await recordActivity(tx, {
+              kind: 'event.added',
+              companyId,
+              projectId: project.id,
+              eventId: event.id,
+              actor,
+              payload: { name: event.name },
+            });
+          }
           return { kind: 'converted' as const, projectId: project.id };
         });
         if (outcome.kind !== 'converted') return outcome;
@@ -281,11 +356,15 @@ export function registerEnquiryRoutes(app: FastifyInstance, repo: EnquiryRepo, g
       if (!body) return reply;
       const { id } = request.params;
       const result = UUID.test(id)
-        ? await repo.convert(member.companyId, id, body.projectName)
+        ? await repo.convert(member.companyId, id, body, member.userId)
         : ({ kind: 'missing' } as const);
       if (result.kind === 'missing') return fail(reply, 404, 'Enquiry not found.');
       if (result.kind === 'already-converted') {
         return fail(reply, 409, 'This enquiry is already booked as a project.');
+      }
+      if (result.kind === 'unknown-photographer') return fail(reply, 400, UNKNOWN_PHOTOGRAPHER);
+      if (result.kind === 'double-booked') {
+        return reply.code(409).send(doubleBooking(result.clashes));
       }
       return reply.code(201).send({ enquiry: result.enquiry, project: result.project });
     },

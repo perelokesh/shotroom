@@ -1,4 +1,4 @@
-import type { EnquiryStatus, ProjectStatus } from '@shotroom/shared';
+import type { EnquiryStatus, PhotographerProfession, ProjectStatus } from '@shotroom/shared';
 import type { StatusTone } from '../ui/StatusDot';
 
 export const ENQUIRY_STATUS_LABELS: Record<EnquiryStatus, string> = {
@@ -7,6 +7,15 @@ export const ENQUIRY_STATUS_LABELS: Record<EnquiryStatus, string> = {
   QUOTED: 'Quoted',
   BOOKED: 'Booked',
   LOST: 'Not booked',
+};
+
+/** What someone on the team does, in the words the Team page and the role field use. */
+export const PROFESSION_LABELS: Record<PhotographerProfession, string> = {
+  PHOTOGRAPHER: 'Photographer',
+  VIDEOGRAPHER: 'Videographer',
+  SECOND_SHOOTER: 'Second shooter',
+  EDITOR: 'Editor',
+  DRONE: 'Drone',
 };
 
 export const ENQUIRY_STATUS_TONES: Record<EnquiryStatus, StatusTone> = {

@@ -13,7 +13,7 @@ import {
   type EnquiryStatus,
   type UpdateEnquiryRequest,
 } from '@shotroom/shared';
-import { call } from '../shares/api';
+import { requestJson } from '../api/http';
 
 /** One page of enquiries, newest first, optionally of one status. */
 export async function listEnquiries(
@@ -24,8 +24,11 @@ export async function listEnquiries(
   if (options.status) query.set('status', options.status);
   if (options.cursor) query.set('cursor', options.cursor);
   const suffix = query.size > 0 ? `?${query}` : '';
-  const response = await call(`/enquiries${suffix}`, { signal: options.signal }, fetchApi);
-  return enquiryListResponseSchema.parse(await response.json());
+  return requestJson(enquiryListResponseSchema, `/enquiries${suffix}`, {
+    signal: options.signal,
+    fetchApi,
+    fallback: 'Could not load the enquiries.',
+  });
 }
 
 /** Logs an enquiry the studio took by phone, message or in person. */
@@ -33,13 +36,13 @@ export async function createEnquiry(
   input: CreateEnquiryRequest,
   fetchApi?: typeof fetch,
 ): Promise<Enquiry> {
-  const body = createEnquiryRequestSchema.parse(input);
-  const response = await call(
-    '/enquiries',
-    { method: 'POST', body: JSON.stringify(body) },
+  const answer = await requestJson(enquiryResponseSchema, '/enquiries', {
+    method: 'POST',
+    body: createEnquiryRequestSchema.parse(input),
     fetchApi,
-  );
-  return enquiryResponseSchema.parse(await response.json()).enquiry;
+    fallback: 'The enquiry could not be saved.',
+  });
+  return answer.enquiry;
 }
 
 export async function updateEnquiry(
@@ -47,26 +50,29 @@ export async function updateEnquiry(
   change: UpdateEnquiryRequest,
   fetchApi?: typeof fetch,
 ): Promise<Enquiry> {
-  const body = updateEnquiryRequestSchema.parse(change);
-  const response = await call(
-    `/enquiries/${encodeURIComponent(id)}`,
-    { method: 'PATCH', body: JSON.stringify(body) },
+  const answer = await requestJson(enquiryResponseSchema, `/enquiries/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: updateEnquiryRequestSchema.parse(change),
     fetchApi,
-  );
-  return enquiryResponseSchema.parse(await response.json()).enquiry;
+    fallback: 'The enquiry could not be changed.',
+  });
+  return answer.enquiry;
 }
 
-/** Confirms the deal: the enquiry becomes BOOKED, with a client and a project. */
+/**
+ * Confirms the deal: the enquiry becomes BOOKED, with a client, a project and, when given, its first
+ * event and team. A double booking is refused with a RequestError whose answer lists the clashes
+ * (see doubleBookingOf); send it again with `allowDoubleBooking: true` to book anyway.
+ */
 export async function convertEnquiry(
   id: string,
   input: ConvertEnquiryRequest = {},
   fetchApi?: typeof fetch,
 ): Promise<ConvertEnquiryResponse> {
-  const body = convertEnquiryRequestSchema.parse(input);
-  const response = await call(
-    `/enquiries/${encodeURIComponent(id)}/convert`,
-    { method: 'POST', body: JSON.stringify(body) },
+  return requestJson(convertEnquiryResponseSchema, `/enquiries/${encodeURIComponent(id)}/convert`, {
+    method: 'POST',
+    body: convertEnquiryRequestSchema.parse(input),
     fetchApi,
-  );
-  return convertEnquiryResponseSchema.parse(await response.json());
+    fallback: 'The deal could not be confirmed.',
+  });
 }

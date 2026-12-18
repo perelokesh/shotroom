@@ -3,7 +3,7 @@ import { IMAGE_PAGE_SIZE, UPLOAD_PART_SIZE, type LibraryView } from '@shotroom/s
 import type { PartInfo, UploadStorage } from '@shotroom/storage';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from './app';
-import type { ImageRepo, ImageRow, UploadRecord } from './images';
+import type { ImageRepo, ImageRow, UploadActivity, UploadRecord } from './images';
 import type { JobQueue } from './jobs';
 import { fakeAccounts } from './test-doubles';
 
@@ -27,12 +27,33 @@ const PROJECTS = {
   bob: { id: '0198f0e0-1234-7abc-8def-0000000000b1', name: 'Bob wedding', company: 'studio-bob' },
 };
 
+/** Events, by the project they belong to. */
+const EVENTS = {
+  haldi: {
+    id: '0198f0e0-1234-7abc-8def-0000000000e1',
+    name: 'Haldi',
+    projectId: PROJECTS.alice.id,
+  },
+  newborn: {
+    id: '0198f0e0-1234-7abc-8def-0000000000e2',
+    name: 'Shoot',
+    projectId: PROJECTS.aliceOther.id,
+  },
+  bob: {
+    id: '0198f0e0-1234-7abc-8def-0000000000e3',
+    name: 'Bob haldi',
+    projectId: PROJECTS.bob.id,
+  },
+};
+
 /** A database kept in memory. */
 function memoryRepo() {
+  const finished: { imageId: string; status: string; activity: UploadActivity | undefined }[] = [];
   const images = new Map<
     string,
     UploadRecord & {
       projectId: string;
+      eventId: string | null;
       filename: string;
       createdAt: Date;
       deletedAt: Date | null;
@@ -60,7 +81,7 @@ function memoryRepo() {
     project: (({ id, name }) => ({ id, name }))(
       Object.values(PROJECTS).find((project) => project.id === image.projectId)!,
     ),
-    eventId: null,
+    eventId: image.eventId,
     thumbnailKey: null,
     previewKey: null,
     ...image.worker,
@@ -88,12 +109,20 @@ function memoryRepo() {
       );
       return project ? { id: project.id, name: project.name } : null;
     },
-    createImage: async ({ companyId, projectId, originalFilename, kind }) => {
+    findEvent: async (companyId, projectId, eventId) => {
+      const event = Object.values(EVENTS).find(
+        (candidate) => candidate.id === eventId && candidate.projectId === projectId,
+      );
+      const project = Object.values(PROJECTS).find((candidate) => candidate.id === projectId);
+      return event && project?.company === companyId ? { id: event.id, name: event.name } : null;
+    },
+    createImage: async ({ companyId, projectId, eventId = null, originalFilename, kind }) => {
       const imageId = randomUUID();
       images.set(imageId, {
         imageId,
         companyId,
         projectId,
+        eventId,
         kind,
         status: 'UPLOADING',
         storageKey: '',
@@ -115,13 +144,15 @@ function memoryRepo() {
       const image = images.get(imageId);
       return image && image.companyId === companyId && !image.deletedAt ? image : null;
     },
-    finishUpload: async (_companyId, imageId, status) => {
+    finishUpload: async (_companyId, imageId, status, activity) => {
       Object.assign(images.get(imageId)!, { status, uploadId: null });
+      finished.push({ imageId, status, activity });
     },
-    list: async ({ companyId, view, tag, projectId, after, limit }) => {
+    list: async ({ companyId, view, tag, projectId, eventId, after, limit }) => {
       const rows = studioRows(companyId)
         .filter((row) => inView(row, view))
         .filter((row) => !projectId || row.project.id === projectId)
+        .filter((row) => !eventId || row.eventId === eventId)
         .filter((row) => !tag || row.tags.some((name) => name.toLowerCase() === tag.toLowerCase()))
         .filter(
           (row) =>
@@ -138,9 +169,10 @@ function memoryRepo() {
     },
     findByIds: async (companyId, imageIds) =>
       studioRows(companyId).filter((row) => imageIds.includes(row.id) && !row.deletedAt),
-    counts: async (companyId, projectId) => {
+    counts: async (companyId, projectId, eventId) => {
       const rows = studioRows(companyId).filter(
-        (row) => !projectId || row.project.id === projectId,
+        (row) =>
+          (!projectId || row.project.id === projectId) && (!eventId || row.eventId === eventId),
       );
       const count = (view: LibraryView) => rows.filter((row) => inView(row, view)).length;
       return {
@@ -209,7 +241,7 @@ function memoryRepo() {
       return changed;
     },
   };
-  return { repo, images };
+  return { repo, images, finished };
 }
 
 /** Storage that remembers calls instead of talking to S3. */
@@ -263,7 +295,7 @@ function setup(
     storageLimitBytes?: number;
   } = {},
 ) {
-  const { repo, images } = memoryRepo();
+  const { repo, images, finished } = memoryRepo();
   const { storage, calls } = fakeStorage(options.storage);
   const { jobs, queued } = fakeJobs(options.jobs);
   const { accounts } = fakeAccounts();
@@ -274,7 +306,7 @@ function setup(
     accounts,
     uploads: { repo, storage, jobs, storageLimitBytes: options.storageLimitBytes },
   });
-  return { images, calls, queued, repo };
+  return { images, calls, queued, repo, finished };
 }
 
 /** Sends a request as a signed-in user (alice by default), or with no login when `user` is null. */
@@ -507,6 +539,48 @@ describe('POST /uploads/:id/complete', () => {
     expect(response.statusCode).toBe(200);
     expect(images.get(body.imageId)?.status).toBe('UPLOADED');
     expect(calls).toContain('complete');
+  });
+
+  it('names who sent the file and its batch, for the activity log', async () => {
+    const { finished } = setup();
+    const batchId = '0198f0e0-1234-7abc-8def-0000000000b1';
+    const { body } = await start('a.jpg', 1000);
+    await send({
+      method: 'POST',
+      url: `/uploads/${body.imageId}/complete`,
+      payload: { parts: parts(1), batchId },
+    });
+    expect(finished).toEqual([
+      { imageId: body.imageId, status: 'UPLOADED', activity: { actorUserId: 'alice', batchId } },
+    ]);
+  });
+
+  it('makes a file without a batch id a line of its own, and refuses a batch id that is not a uuid', async () => {
+    const { finished } = setup();
+    const { body } = await start('a.jpg', 1000);
+    const bad = await send({
+      method: 'POST',
+      url: `/uploads/${body.imageId}/complete`,
+      payload: { parts: parts(1), batchId: 'batch-1' },
+    });
+    expect(bad.statusCode).toBe(400);
+    await send({
+      method: 'POST',
+      url: `/uploads/${body.imageId}/complete`,
+      payload: { parts: parts(1) },
+    });
+    expect(finished.at(-1)?.activity).toEqual({ actorUserId: 'alice', batchId: null });
+  });
+
+  it('writes no activity for a file whose stored size is wrong', async () => {
+    const { finished } = setup({ storage: { size: async () => 999 } });
+    const { body } = await start('a.jpg', 1000);
+    await send({
+      method: 'POST',
+      url: `/uploads/${body.imageId}/complete`,
+      payload: { parts: parts(1), batchId: '0198f0e0-1234-7abc-8def-0000000000b1' },
+    });
+    expect(finished).toEqual([{ imageId: body.imageId, status: 'FAILED', activity: undefined }]);
   });
 
   it('hands the finished photo to the worker, once', async () => {
@@ -959,5 +1033,51 @@ describe('project filter', () => {
     const bad = await send({ method: 'GET', url: '/images?projectId=nope' });
     expect(bad.statusCode).toBe(400);
     expect(list).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('uploading into an event', () => {
+  it('files the photo under an event of its project', async () => {
+    const { images } = setup();
+    const { response, body } = await start('haldi.jpg', 1000, { eventId: EVENTS.haldi.id });
+    expect(response.statusCode).toBe(200);
+    expect(images.get(body.imageId)?.eventId).toBe(EVENTS.haldi.id);
+    // Without one, the photo is in the project and under no event, as before.
+    const loose = await start('loose.jpg');
+    expect(images.get(loose.body.imageId)?.eventId).toBeNull();
+  });
+
+  it("refuses another project's event, another studio's, and one that is not an id", async () => {
+    const { images } = setup();
+    const otherProject = await start('a.jpg', 1000, { eventId: EVENTS.newborn.id });
+    expect(otherProject.response.statusCode).toBe(404);
+    expect(otherProject.response.json().error).toBe(
+      'Event not found in this project. Reload the page.',
+    );
+    expect((await start('b.jpg', 1000, { eventId: EVENTS.bob.id })).response.statusCode).toBe(404);
+    expect((await start('c.jpg', 1000, { eventId: 'haldi' })).response.statusCode).toBe(400);
+    // Nothing was made for any of them.
+    expect(images.size).toBe(0);
+  });
+
+  it("lists one event's photos with that event's counts, and refuses an event id that is not an id", async () => {
+    const { repo } = setup();
+    const list = vi.spyOn(repo, 'list');
+    const haldi = (await start('haldi.jpg', 1000, { eventId: EVENTS.haldi.id })).body.imageId;
+    await start('loose.jpg');
+
+    const ok = await send({ method: 'GET', url: `/images?eventId=${EVENTS.haldi.id}` });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().items.map((item: { id: string }) => item.id)).toEqual([haldi]);
+    expect(ok.json().items[0].eventId).toBe(EVENTS.haldi.id);
+    expect(ok.json().counts.all).toBe(1);
+    expect(list).toHaveBeenLastCalledWith(
+      expect.objectContaining({ companyId: 'studio-alice', eventId: EVENTS.haldi.id }),
+    );
+    // Bob asking for Alice's event gets an empty list: the studio comes from the login.
+    const bob = await send({ method: 'GET', url: `/images?eventId=${EVENTS.haldi.id}` }, 'bob');
+    expect(bob.json().items).toEqual([]);
+
+    expect((await send({ method: 'GET', url: '/images?eventId=nope' })).statusCode).toBe(400);
   });
 });

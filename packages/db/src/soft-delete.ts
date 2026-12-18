@@ -87,6 +87,7 @@ export const TENANT_MODELS: ReadonlySet<string> = new Set([
   'Photographer',
   'EventPhotographer',
   'StudioProfile',
+  'ActivityEvent',
 ]);
 
 /** Operations that pick rows with `where`. Creates name their companyId in `data`, which is required. */

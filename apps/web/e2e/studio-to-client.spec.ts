@@ -26,7 +26,8 @@ test('a studio shares a photo and sees which client liked it', async ({ page, br
 
   await page.getByLabel('Studio name').fill('E2E Studio');
   await page.getByRole('button', { name: 'Create studio' }).click();
-  await expect(page.getByRole('heading', { name: 'All photos' })).toBeVisible();
+  // A new studio lands on Home.
+  await expect(page.getByRole('heading', { level: 1, name: 'Home' })).toBeVisible();
 
   const projectId = await makeProject(page, 'E2E wedding');
   await page.goto(`/projects/${projectId}/photos`);
@@ -88,7 +89,8 @@ async function studioWithPhoto(page: Page): Promise<string> {
   await page.getByRole('button', { name: 'Create account' }).click();
   await page.getByLabel('Studio name').fill('E2E Studio');
   await page.getByRole('button', { name: 'Create studio' }).click();
-  await expect(page.getByRole('heading', { name: 'All photos' })).toBeVisible();
+  // A new studio lands on Home.
+  await expect(page.getByRole('heading', { level: 1, name: 'Home' })).toBeVisible();
   const projectId = await makeProject(page, 'E2E project');
   await page.goto(`/projects/${projectId}/photos`);
   await upload(page, SAMPLE, 'E2E project');

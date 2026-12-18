@@ -25,3 +25,5 @@ export * from './shares';
 export * from './crm';
 export * from './brand';
 export * from './studio-profile';
+export * from './activity';
+export * from './home';

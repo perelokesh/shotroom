@@ -8,7 +8,7 @@ import {
   type ProjectListResponse,
   type ProjectStatus,
 } from '@shotroom/shared';
-import { call } from '../shares/api';
+import { requestJson } from '../api/http';
 
 export async function listProjects(
   options: { status?: ProjectStatus | null; cursor?: string | null; signal?: AbortSignal } = {},
@@ -18,8 +18,11 @@ export async function listProjects(
   if (options.status) query.set('status', options.status);
   if (options.cursor) query.set('cursor', options.cursor);
   const suffix = query.size > 0 ? `?${query}` : '';
-  const response = await call(`/projects${suffix}`, { signal: options.signal }, fetchApi);
-  return projectListResponseSchema.parse(await response.json());
+  return requestJson(projectListResponseSchema, `/projects${suffix}`, {
+    signal: options.signal,
+    fetchApi,
+    fallback: 'Could not load the projects.',
+  });
 }
 
 /** How many projects a picker lists: every project of a studio, in practice. */
@@ -43,8 +46,12 @@ export async function getProject(
   signal?: AbortSignal,
   fetchApi?: typeof fetch,
 ): Promise<ProjectDetail> {
-  const response = await call(`/projects/${encodeURIComponent(id)}`, { signal }, fetchApi);
-  return projectResponseSchema.parse(await response.json()).project;
+  const answer = await requestJson(projectResponseSchema, `/projects/${encodeURIComponent(id)}`, {
+    signal,
+    fetchApi,
+    fallback: 'Could not load the project.',
+  });
+  return answer.project;
 }
 
 /** The ids of the project's photos, up to what one link can hold. */
@@ -58,8 +65,11 @@ export async function projectPhotoIds(
   do {
     const query = new URLSearchParams({ view: 'all', projectId });
     if (cursor) query.set('cursor', cursor);
-    const response = await call(`/images?${query}`, { signal }, fetchApi);
-    const page = imageListResponseSchema.parse(await response.json());
+    const page = await requestJson(imageListResponseSchema, `/images?${query}`, {
+      signal,
+      fetchApi,
+      fallback: "Could not load the project's photos.",
+    });
     ids.push(...page.items.map((item) => item.id));
     cursor = page.nextCursor;
   } while (cursor && ids.length < SHARE_MAX_PHOTOS);

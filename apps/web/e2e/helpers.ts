@@ -13,7 +13,8 @@ export async function signUpWithStudio(page: Page, studio = 'E2E Studio') {
   await page.getByRole('button', { name: 'Create account' }).click();
   await page.getByLabel('Studio name').fill(studio);
   await page.getByRole('button', { name: 'Create studio' }).click();
-  await expect(page.getByRole('heading', { name: 'All photos' })).toBeVisible();
+  // A new studio lands on Home.
+  await expect(page.getByRole('heading', { level: 1, name: 'Home' })).toBeVisible();
 }
 
 /**
@@ -42,9 +43,17 @@ export async function upload(page: Page, files: string | string[], project: stri
 
 /**
  * Picks files once the library has loaded. While it loads, the header's input shows; an empty
- * library then swaps it for the drop zone's, and files set on the old one would go nowhere.
+ * library then swaps it for the drop zone's, and files set on the old one would go nowhere. So this
+ * waits for a photo or the drop zone, not only for "Loading your photos…" to go: on a project's
+ * Photos tab that text is not there yet while the project itself loads.
  */
 export async function pickFiles(page: Page, files: string | string[]) {
+  await expect(
+    page
+      .locator('.lib-tile')
+      .or(page.getByText(/Choose photos or drop them here/))
+      .first(),
+  ).toBeVisible();
   await expect(page.getByText('Loading your photos…')).toHaveCount(0);
   await page.locator('input[type=file]').first().setInputFiles(files);
 }

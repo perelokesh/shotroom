@@ -1,5 +1,6 @@
 import type { Db, ImageVersionKind } from '@shotroom/db';
 import type { DownloadQuality } from '@shotroom/shared';
+import { recordActivity } from './activity';
 
 /** A share link as the database holds it. */
 export interface ShareRow {
@@ -123,7 +124,8 @@ export type ShareUpdate =
 export interface ShareRepo {
   /**
    * Creates a link for one project with its photos among `imageIds` that can be shared (uploaded,
-   * not deleted), in the order given. Every id must be a photo of that project.
+   * not deleted), in the order given. Every id must be a photo of that project. The activity log
+   * gets a "share link made" line, naming `userId`, in the same transaction.
    */
   create(input: {
     companyId: string;
@@ -310,6 +312,13 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
             },
           },
           select: SHARE_SELECT,
+        });
+        await recordActivity(tx, {
+          kind: 'share.created',
+          companyId,
+          projectId,
+          actor: { userId },
+          payload: { shareLinkId: link.id, name: link.name, photoCount: ordered.length },
         });
         return { kind: 'created', row: toShareRow(link) };
       });

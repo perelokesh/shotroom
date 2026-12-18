@@ -45,11 +45,13 @@ export async function fetchLibrary(
   fetchApi: typeof fetch = fetch,
   tag: string | null = null,
   projectId: string | null = null,
+  eventId: string | null = null,
 ): Promise<ImageListResponse> {
   const query = new URLSearchParams({ view });
   if (cursor) query.set('cursor', cursor);
   if (tag) query.set('tag', tag);
   if (projectId) query.set('projectId', projectId);
+  if (eventId) query.set('eventId', eventId);
   return requestJson(imageListResponseSchema, `/images?${query}`, {
     signal,
     fetchApi,

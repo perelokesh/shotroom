@@ -3,8 +3,13 @@
 // Any member of the studio can change them.
 import type { Db, Prisma } from '@shotroom/db';
 import {
+  EVENT_MAX_DAYS,
   MOVE_IMAGES_MAX,
   createEventRequestSchema,
+  eventDays,
+  eventsOverlap,
+  type DoubleBookingResponse,
+  type EventClash,
   moveImagesRequestSchema,
   updateEventRequestSchema,
   updateImageRequestSchema,
@@ -21,17 +26,108 @@ import {
 } from '@shotroom/shared';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { MemberGuard } from './accounts';
-import { UUID, fromDay, parseBody } from './crm-common';
+import { UUID, fromDay, parseBody, toDay } from './crm-common';
 import { fail } from './http';
 import { EVENT_SELECT, toEvent } from './projects';
+import { recordActivity } from './activity';
 
 type Assignment = { photographerId: string; role?: string | null };
+type Tx = Parameters<Parameters<Db['$transaction']>[0]>[0];
 
 export type EventChange =
   | { kind: 'saved'; event: ProjectEvent }
   | { kind: 'missing' }
   /** A photographer is not on this studio's team, or was taken off it. */
-  | { kind: 'unknown-photographer' };
+  | { kind: 'unknown-photographer' }
+  /** A photographer is on another event on one of these days, and the save did not allow it. */
+  | { kind: 'double-booked'; clashes: EventClash[] };
+
+/**
+ * True when every photographer is on the studio's team. Someone taken off the team may stay on an
+ * event they were already on (`eventId`), but cannot be added to another.
+ */
+export async function canAssign(
+  tx: Tx,
+  companyId: string,
+  list: Assignment[],
+  eventId?: string,
+): Promise<boolean> {
+  if (list.length === 0) return true;
+  const found = await tx.photographer.count({
+    where: {
+      id: { in: list.map((item) => item.photographerId) },
+      companyId,
+      OR: [{ active: true }, ...(eventId ? [{ events: { some: { eventId } } }] : [])],
+    },
+  });
+  return found === list.length;
+}
+
+export const assignmentRows = (companyId: string, list: Assignment[]) =>
+  list.map(({ photographerId, role }) => ({ photographerId, role: role ?? null, companyId }));
+
+/**
+ * The other live events these photographers are on that share a day with `event`, soonest first.
+ * An event with no date clashes with nothing. `exceptEventId` is the event being changed.
+ */
+export async function findClashes(
+  tx: Tx,
+  companyId: string,
+  event: { date: string | null; days: number },
+  photographerIds: string[],
+  exceptEventId?: string,
+): Promise<EventClash[]> {
+  const range = eventDays(event);
+  if (!range || photographerIds.length === 0) return [];
+  // An event that starts up to EVENT_MAX_DAYS - 1 days earlier may still run into this one.
+  const earliest = new Date(`${range[0]}T00:00:00.000Z`);
+  earliest.setUTCDate(earliest.getUTCDate() - (EVENT_MAX_DAYS - 1));
+  const rows = await tx.eventPhotographer.findMany({
+    where: {
+      companyId,
+      photographerId: { in: photographerIds },
+      ...(exceptEventId ? { eventId: { not: exceptEventId } } : {}),
+      event: {
+        deletedAt: null,
+        project: { deletedAt: null },
+        date: { gte: earliest, lte: fromDay(range[1])! },
+      },
+    },
+    select: {
+      photographer: { select: { id: true, name: true } },
+      event: {
+        select: {
+          id: true,
+          name: true,
+          date: true,
+          days: true,
+          project: { select: { id: true, name: true } },
+        },
+      },
+    },
+  });
+  return rows
+    .map(({ photographer, event: other }) => ({
+      photographer,
+      event: { id: other.id, name: other.name, date: toDay(other.date)!, days: other.days },
+      project: other.project,
+    }))
+    .filter((clash) => eventsOverlap(event, clash.event))
+    .sort(
+      (a, b) =>
+        a.event.date.localeCompare(b.event.date) ||
+        a.photographer.name.localeCompare(b.photographer.name),
+    );
+}
+
+/** The 409 body for a save that would double-book someone, in words for the studio. */
+export function doubleBooking(clashes: EventClash[]): DoubleBookingResponse {
+  const people = [...new Set(clashes.map((clash) => clash.photographer.name))];
+  return {
+    error: `${people.join(', ')} ${people.length === 1 ? 'is' : 'are'} already on another event that day. Add anyway, or change the date or the team.`,
+    clashes,
+  };
+}
 
 /** Where photos should go: another project, an event, or both. */
 export interface ImagePlace {
@@ -50,8 +146,16 @@ export type ImagePlaceChange =
   | { kind: 'shared'; links: string[] };
 
 export interface EventRepo {
-  /** `missing`: the studio has no such project. */
-  create(companyId: string, projectId: string, data: NewEvent): Promise<EventChange>;
+  /**
+   * `missing`: the studio has no such project. The activity log gets an "event added" line in the
+   * same transaction, naming `actorUserId`.
+   */
+  create(
+    companyId: string,
+    projectId: string,
+    data: NewEvent,
+    actorUserId?: string,
+  ): Promise<EventChange>;
   update(companyId: string, eventId: string, change: EventEdit): Promise<EventChange>;
   /** Soft-deletes the event; its photos are no longer under any event. False when there is none. */
   remove(companyId: string, eventId: string): Promise<boolean>;
@@ -71,27 +175,6 @@ const liveEvent = (companyId: string, eventId: string): Prisma.EventWhereInput =
 });
 
 export function createPrismaEventRepo(prisma: Db): EventRepo {
-  type Tx = Parameters<Parameters<Db['$transaction']>[0]>[0];
-
-  /**
-   * True when every photographer is on the studio's team. Someone taken off the team may stay on
-   * an event they were already on (`eventId`), but cannot be added to another.
-   */
-  async function canAssign(tx: Tx, companyId: string, list: Assignment[], eventId?: string) {
-    if (list.length === 0) return true;
-    const found = await tx.photographer.count({
-      where: {
-        id: { in: list.map((item) => item.photographerId) },
-        companyId,
-        OR: [{ active: true }, ...(eventId ? [{ events: { some: { eventId } } }] : [])],
-      },
-    });
-    return found === list.length;
-  }
-
-  const assignments = (companyId: string, list: Assignment[]) =>
-    list.map(({ photographerId, role }) => ({ photographerId, role: role ?? null, companyId }));
-
   async function read(companyId: string, eventId: string): Promise<EventChange> {
     const row = await prisma.event.findFirst({
       where: liveEvent(companyId, eventId),
@@ -101,7 +184,12 @@ export function createPrismaEventRepo(prisma: Db): EventRepo {
   }
 
   return {
-    async create(companyId, projectId, { photographers = [], date, ...fields }) {
+    async create(
+      companyId,
+      projectId,
+      { photographers = [], date, allowDoubleBooking, ...fields },
+      actorUserId,
+    ) {
       const outcome = await prisma.$transaction(async (tx) => {
         const project = await tx.project.findFirst({
           where: { id: projectId, companyId, deletedAt: null },
@@ -111,29 +199,46 @@ export function createPrismaEventRepo(prisma: Db): EventRepo {
         if (!(await canAssign(tx, companyId, photographers))) {
           return { kind: 'unknown-photographer' as const };
         }
+        if (!allowDoubleBooking) {
+          const clashes = await findClashes(
+            tx,
+            companyId,
+            { date: date ?? null, days: fields.days ?? 1 },
+            photographers.map((item) => item.photographerId),
+          );
+          if (clashes.length > 0) return { kind: 'double-booked' as const, clashes };
+        }
         const event = await tx.event.create({
           data: {
             ...fields,
             date: fromDay(date),
             companyId,
             projectId,
-            photographers: { create: assignments(companyId, photographers) },
+            photographers: { create: assignmentRows(companyId, photographers) },
           },
-          select: { id: true },
+          select: { id: true, name: true },
+        });
+        await recordActivity(tx, {
+          kind: 'event.added',
+          companyId,
+          projectId,
+          eventId: event.id,
+          actor: actorUserId ? { userId: actorUserId } : null,
+          payload: { name: event.name },
         });
         return { kind: 'created' as const, id: event.id };
       });
       return outcome.kind === 'created' ? read(companyId, outcome.id) : outcome;
     },
 
-    async update(companyId, eventId, { photographers, date, ...fields }) {
+    async update(companyId, eventId, { photographers, date, allowDoubleBooking, ...fields }) {
       const outcome = await prisma
-        .$transaction(async (tx) => {
+        .$transaction(async (tx): Promise<EventChange | 'saved'> => {
           const result = await tx.event.updateMany({
             where: liveEvent(companyId, eventId),
             data: { ...fields, date: fromDay(date) },
           });
-          if (result.count === 0) return 'missing' as const;
+          if (result.count === 0) return { kind: 'missing' };
           if (photographers) {
             if (!(await canAssign(tx, companyId, photographers, eventId))) {
               // Throwing rolls back the change above as well.
@@ -141,17 +246,38 @@ export function createPrismaEventRepo(prisma: Db): EventRepo {
             }
             await tx.eventPhotographer.deleteMany({ where: { eventId, companyId } });
             await tx.eventPhotographer.createMany({
-              data: assignments(companyId, photographers).map((row) => ({ ...row, eventId })),
+              data: assignmentRows(companyId, photographers).map((row) => ({ ...row, eventId })),
             });
           }
-          return 'saved' as const;
+          // Only a change of day, length or team can make a new clash.
+          const moves = date !== undefined || fields.days !== undefined || photographers;
+          if (moves && !allowDoubleBooking) {
+            const saved = await tx.event.findFirstOrThrow({
+              where: { id: eventId, companyId },
+              select: {
+                date: true,
+                days: true,
+                photographers: { select: { photographerId: true } },
+              },
+            });
+            const clashes = await findClashes(
+              tx,
+              companyId,
+              { date: toDay(saved.date), days: saved.days },
+              saved.photographers.map((row) => row.photographerId),
+              eventId,
+            );
+            if (clashes.length > 0) throw new DoubleBooked(clashes);
+          }
+          return 'saved';
         })
-        .catch((error: unknown) => {
-          if (error instanceof UnknownPhotographer) return 'unknown-photographer' as const;
+        .catch((error: unknown): EventChange => {
+          if (error instanceof UnknownPhotographer) return { kind: 'unknown-photographer' };
+          if (error instanceof DoubleBooked)
+            return { kind: 'double-booked', clashes: error.clashes };
           throw error;
         });
-      if (outcome === 'missing') return { kind: 'missing' };
-      if (outcome === 'unknown-photographer') return { kind: 'unknown-photographer' };
+      if (outcome !== 'saved') return outcome;
       return read(companyId, eventId);
     },
 
@@ -243,8 +369,14 @@ export function createPrismaEventRepo(prisma: Db): EventRepo {
 }
 
 class UnknownPhotographer extends Error {}
+/** Thrown inside a transaction to roll the change back. */
+class DoubleBooked extends Error {
+  constructor(readonly clashes: EventClash[]) {
+    super('double-booked');
+  }
+}
 
-const UNKNOWN_PHOTOGRAPHER =
+export const UNKNOWN_PHOTOGRAPHER =
   'A photographer is not on your team. Add them under Team first, or check they are still on it.';
 
 export function registerEventRoutes(app: FastifyInstance, repo: EventRepo, guard: MemberGuard) {
@@ -257,10 +389,13 @@ export function registerEventRoutes(app: FastifyInstance, repo: EventRepo, guard
       if (!data) return reply;
       const { id } = request.params;
       const result = UUID.test(id)
-        ? await repo.create(member.companyId, id, data)
+        ? await repo.create(member.companyId, id, data, member.userId)
         : ({ kind: 'missing' } as const);
       if (result.kind === 'missing') return fail(reply, 404, 'Project not found.');
       if (result.kind === 'unknown-photographer') return fail(reply, 400, UNKNOWN_PHOTOGRAPHER);
+      if (result.kind === 'double-booked') {
+        return reply.code(409).send(doubleBooking(result.clashes));
+      }
       return reply.code(201).send({ event: result.event });
     },
   );
@@ -278,6 +413,9 @@ export function registerEventRoutes(app: FastifyInstance, repo: EventRepo, guard
         : ({ kind: 'missing' } as const);
       if (result.kind === 'missing') return fail(reply, 404, 'Event not found.');
       if (result.kind === 'unknown-photographer') return fail(reply, 400, UNKNOWN_PHOTOGRAPHER);
+      if (result.kind === 'double-booked') {
+        return reply.code(409).send(doubleBooking(result.clashes));
+      }
       return { event: result.event };
     },
   );

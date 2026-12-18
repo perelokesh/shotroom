@@ -14,7 +14,8 @@ import { ChipToggle } from '../ui/ChipToggle';
 import { DataTable } from '../ui/DataTable';
 import { FormField, SelectField, TextAreaField } from '../ui/FormField';
 import { StatusDot } from '../ui/StatusDot';
-import { convertEnquiry, createEnquiry, listEnquiries, updateEnquiry } from './enquiriesApi';
+import { ConfirmDealForm } from './ConfirmDealForm';
+import { createEnquiry, listEnquiries, updateEnquiry } from './enquiriesApi';
 import {
   ENQUIRY_STATUS_LABELS,
   ENQUIRY_STATUS_TONES,
@@ -24,13 +25,17 @@ import {
   formatCalendarDay,
 } from './format';
 
-type Panel = { kind: 'none' } | { kind: 'detail'; id: string } | { kind: 'log' };
+type Panel =
+  | { kind: 'none' }
+  | { kind: 'detail'; id: string }
+  | { kind: 'confirm'; id: string }
+  | { kind: 'log' };
 
 const MANUAL_STATUSES = manualEnquiryStatusSchema.options;
 
 /**
  * Enquiries the studio logged, a status filter, and a panel for the one selected. Confirming the deal
- * turns the enquiry into a client and a project, and opens the project.
+ * turns the enquiry into a client, a project and its first event with the team, and opens the project.
  */
 export function EnquiriesPage({ onSessionEnded }: { onSessionEnded: () => void }) {
   const navigate = useNavigate();
@@ -108,7 +113,10 @@ export function EnquiriesPage({ onSessionEnded }: { onSessionEnded: () => void }
     setItems((current) => (current ?? []).map((item) => (item.id === enquiry.id ? enquiry : item)));
   }
 
-  const selected = panel.kind === 'detail' ? items?.find((item) => item.id === panel.id) : null;
+  const selected =
+    panel.kind === 'detail' || panel.kind === 'confirm'
+      ? items?.find((item) => item.id === panel.id)
+      : null;
   const open_ = items?.filter((item) => item.status !== 'BOOKED' && item.status !== 'LOST').length;
 
   return (
@@ -215,8 +223,17 @@ export function EnquiriesPage({ onSessionEnded }: { onSessionEnded: () => void }
             enquiry={selected}
             onClose={close}
             onChanged={replace}
-            onConverted={(projectId) => void navigate(`/projects/${projectId}`)}
+            onConfirm={() => setPanel({ kind: 'confirm', id: selected.id })}
             fail={fail}
+          />
+        )}
+        {panel.kind === 'confirm' && selected && (
+          <ConfirmDealForm
+            key={selected.id}
+            enquiry={selected}
+            onCancel={() => setPanel({ kind: 'detail', id: selected.id })}
+            onConfirmed={(projectId) => void navigate(`/projects/${projectId}`)}
+            onSessionEnded={onSessionEnded}
           />
         )}
       </div>
@@ -228,13 +245,14 @@ function EnquiryDetail({
   enquiry,
   onClose,
   onChanged,
-  onConverted,
+  onConfirm,
   fail,
 }: {
   enquiry: Enquiry;
   onClose: () => void;
   onChanged: (enquiry: Enquiry) => void;
-  onConverted: (projectId: string) => void;
+  /** Opens the "Confirm deal" form in the panel's place. */
+  onConfirm: () => void;
   fail: (failure: unknown, fallback: string, show: (message: string) => void) => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
@@ -243,18 +261,6 @@ function EnquiryDetail({
   const booked = enquiry.status === 'BOOKED';
 
   useEffect(() => heading.current?.focus(), []);
-
-  async function confirmDeal() {
-    setBusy(true);
-    setError(null);
-    try {
-      const { project } = await convertEnquiry(enquiry.id);
-      onConverted(project.id);
-    } catch (failure) {
-      fail(failure, 'The deal could not be confirmed.', setError);
-      setBusy(false);
-    }
-  }
 
   async function setStatus(status: Exclude<EnquiryStatus, 'BOOKED'>) {
     setBusy(true);
@@ -325,8 +331,8 @@ function EnquiryDetail({
           <ButtonLink to={`/projects/${enquiry.projectId}`}>Open project</ButtonLink>
         ) : (
           <>
-            <Button onClick={() => void confirmDeal()} disabled={busy}>
-              {busy ? 'Working…' : 'Confirm deal'}
+            <Button onClick={onConfirm} disabled={busy}>
+              Confirm deal
             </Button>
             {enquiry.status !== 'LOST' && (
               <Button variant="ghost" onClick={() => void setStatus('LOST')} disabled={busy}>

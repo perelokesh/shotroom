@@ -117,6 +117,8 @@ export interface LocalUpload {
   loaded: number;
   /** The project the file goes into, chosen when it was added. It stays when the dialog closes. */
   project: { id: string; name: string };
+  /** The event of that project it is filed under, when it was added on the event's page. */
+  event?: { id: string; name: string } | null;
   /** Known once the API has created the upload. */
   imageId?: string;
   message?: string;

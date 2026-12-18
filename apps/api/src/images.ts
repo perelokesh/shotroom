@@ -5,6 +5,7 @@ import {
   type LibraryView,
   type UploadImageKind,
 } from '@shotroom/shared';
+import { recordActivity, uploadBatchKey } from './activity';
 
 export type ImageStatus = 'UPLOADING' | 'UPLOADED' | 'FAILED';
 
@@ -46,13 +47,28 @@ export interface ImageRow {
   previewKey: string | null;
 }
 
+/** Who sent a file, and the batch it came in (the browser's random id), for the activity log. */
+export interface UploadActivity {
+  actorUserId: string | null;
+  /** Null: an older page that sends no batch id; the file is a line of its own. */
+  batchId: string | null;
+}
+
 /** Everything the upload routes need from the database. Kept small so tests can use an in-memory copy. */
 export interface ImageRepo {
   /** A project of the studio that is not deleted, or null. Photos are uploaded into one. */
   findProject(companyId: string, projectId: string): Promise<{ id: string; name: string } | null>;
+  /** An event of that project, not deleted, or null. A photo can be uploaded straight into one. */
+  findEvent(
+    companyId: string,
+    projectId: string,
+    eventId: string,
+  ): Promise<{ id: string; name: string } | null>;
   createImage(input: {
     companyId: string;
     projectId: string;
+    /** The event of the project it is filed under, if any. */
+    eventId?: string | null;
     originalFilename: string;
     kind: UploadImageKind;
   }): Promise<string>;
@@ -65,14 +81,30 @@ export interface ImageRepo {
     uploadId: string;
   }): Promise<void>;
   findUpload(companyId: string, imageId: string): Promise<UploadRecord | null>;
-  /** Moves the image to a final status and forgets the provider's upload id. */
-  finishUpload(companyId: string, imageId: string, status: 'UPLOADED' | 'FAILED'): Promise<void>;
+  /**
+   * Moves the image to a final status and forgets the provider's upload id. With `activity`, a photo
+   * that arrived (UPLOADED) also counts up its batch's line of the activity log, in the same
+   * transaction.
+   */
+  finishUpload(
+    companyId: string,
+    imageId: string,
+    status: 'UPLOADED' | 'FAILED',
+    activity?: UploadActivity,
+  ): Promise<void>;
   /** One page of the library, newest first. */
   list(query: ListQuery): Promise<{ rows: ImageRow[]; next: PageCursor | null }>;
   /** Photos of the library (not deleted) by id, for following the ones still being prepared. */
   findByIds(companyId: string, imageIds: string[]): Promise<ImageRow[]>;
-  /** How many photos each filter shows, over the whole library or (projectId) one project. */
-  counts(companyId: string, projectId?: string | null): Promise<LibraryCounts>;
+  /**
+   * How many photos each filter shows, over the whole library, one project (projectId) or one
+   * event (eventId).
+   */
+  counts(
+    companyId: string,
+    projectId?: string | null,
+    eventId?: string | null,
+  ): Promise<LibraryCounts>;
   /** Bytes of originals the studio stores, Recently deleted included (they still take space). */
   storageUsed(companyId: string): Promise<number>;
   /** Brings deleted photos back, if they were deleted less than DELETED_KEPT_DAYS ago. */
@@ -104,6 +136,8 @@ export interface ListQuery {
   tag: string | null;
   /** Only photos of this project. */
   projectId?: string | null;
+  /** Only photos filed under this event. */
+  eventId?: string | null;
   after: PageCursor | null;
   limit: number;
 }
@@ -131,11 +165,13 @@ function viewWhere(
   view: LibraryView,
   tag: string | null = null,
   projectId: string | null = null,
+  eventId: string | null = null,
 ): Prisma.ImageWhereInput {
   const filters: Prisma.ImageWhereInput[] = [viewOnly(companyId, view)];
   if (tag)
     filters.push({ tags: { some: { tag: { name: { equals: tag, mode: 'insensitive' } } } } });
   if (projectId) filters.push({ projectId });
+  if (eventId) filters.push({ eventId });
   return filters.length === 1 ? filters[0]! : { AND: filters };
 }
 
@@ -221,9 +257,16 @@ export function createPrismaImageRepo(prisma: Db): ImageRepo {
       });
     },
 
-    async createImage({ companyId, projectId, originalFilename, kind }) {
+    async findEvent(companyId, projectId, eventId) {
+      return prisma.event.findFirst({
+        where: { id: eventId, projectId, companyId, deletedAt: null, project: { deletedAt: null } },
+        select: { id: true, name: true },
+      });
+    },
+
+    async createImage({ companyId, projectId, eventId = null, originalFilename, kind }) {
       const image = await prisma.image.create({
-        data: { companyId, projectId, originalFilename, kind },
+        data: { companyId, projectId, eventId, originalFilename, kind },
         select: { id: true },
       });
       return image.id;
@@ -261,7 +304,30 @@ export function createPrismaImageRepo(prisma: Db): ImageRepo {
       };
     },
 
-    async finishUpload(companyId, imageId, status) {
+    async finishUpload(companyId, imageId, status, activity) {
+      if (status === 'UPLOADED' && activity) {
+        await prisma.$transaction(async (tx) => {
+          const [image] = await tx.image.updateManyAndReturn({
+            where: { id: imageId, companyId },
+            data: { status },
+            select: { projectId: true },
+          });
+          await tx.imageVersion.updateMany({
+            where: { imageId, companyId },
+            data: { uploadId: null },
+          });
+          if (!image) return;
+          await recordActivity(tx, {
+            kind: 'photos.uploaded',
+            companyId,
+            projectId: image.projectId,
+            actor: activity.actorUserId ? { userId: activity.actorUserId } : null,
+            payload: {},
+            groupKey: activity.batchId ? uploadBatchKey(activity.batchId, image.projectId) : null,
+          });
+        });
+        return;
+      }
       await prisma.$transaction([
         prisma.image.updateMany({ where: { id: imageId, companyId }, data: { status } }),
         prisma.imageVersion.updateMany({
@@ -271,11 +337,11 @@ export function createPrismaImageRepo(prisma: Db): ImageRepo {
       ]);
     },
 
-    async list({ companyId, view, tag, projectId = null, after, limit }) {
+    async list({ companyId, view, tag, projectId = null, eventId = null, after, limit }) {
       const where: Prisma.ImageWhereInput = after
         ? {
             AND: [
-              viewWhere(companyId, view, tag, projectId),
+              viewWhere(companyId, view, tag, projectId, eventId),
               {
                 OR: [
                   { createdAt: { lt: after.createdAt } },
@@ -284,7 +350,7 @@ export function createPrismaImageRepo(prisma: Db): ImageRepo {
               },
             ],
           }
-        : viewWhere(companyId, view, tag, projectId);
+        : viewWhere(companyId, view, tag, projectId, eventId);
       // One more than asked, to know whether another page follows.
       const images = await imagesFor(view).findMany({
         where,
@@ -308,10 +374,10 @@ export function createPrismaImageRepo(prisma: Db): ImageRepo {
       return images.map(toRow);
     },
 
-    async counts(companyId, projectId = null) {
+    async counts(companyId, projectId = null, eventId = null) {
       const [all, processing, attention, deleted] = await Promise.all(
         (['all', 'processing', 'attention', 'deleted'] as const).map((view) =>
-          imagesFor(view).count({ where: viewWhere(companyId, view, null, projectId) }),
+          imagesFor(view).count({ where: viewWhere(companyId, view, null, projectId, eventId) }),
         ),
       );
       return { all: all!, processing: processing!, attention: attention!, deleted: deleted! };

@@ -4,6 +4,18 @@ What changed in Shotroom, in words a studio understands. Newest first. Versionin
 
 ## [Unreleased]
 
+### Added
+
+- Home: the first page is now Home. It shows tomorrow's events with who shoots them and any clash, the events of the next two weeks, the work waiting (events over with no photos, enquiries with no reply in three days, links that end within a week) and the newest activity, each with how many there are and a link to the full list. Payments due reads "Payments start with the next update" until payments exist.
+- Uploading: All photos has moved to its own page (All photos in the sidebar), and a project's Overview has its own "Add photos", which uploads into that project.
+- Events have their own page: open one from a project, Home or a person on Team to see its date, place and photographers, and the photos filed under it. Photos added there go straight under that event, so Home stops listing it as over with no photos.
+- Confirm deal: confirming an enquiry now opens a form with the client (name, email, phone), the project name and the first event with its date, place and photographers, each with their role on the day. One click makes all of it and opens the project (ADR 0021).
+- Double booking: if a photographer is already on another event that day, the event form and Confirm deal say who and where, and offer "Add anyway" or "Cancel". Nothing is saved until you choose.
+- Team: say what each person does (photographer, videographer, second shooter, editor, drone). Opening someone shows their coming events and marks the ones that fall on the same day. Deactivate is in the same panel.
+- The project page shows each photographer's role on the event and the client's phone number.
+- The studio app uses the studio's own accent colour from its settings. Errors stay red whatever the accent.
+- Activity: a new page lists what happened in the studio, newest first: deals confirmed, events added, photos uploaded (one line per batch, with how many) and share links made, each with who did it and a link to the project or event. Filter by project or by kind (ADR 0020).
+
 ### Removed
 
 - iPhone picture files are no longer taken: uploads are RAW and JPEG only, as cameras save them. Such a file is refused with "Set your camera to save JPEG or RAW, then upload again." (ADR 0019).

@@ -1,14 +1,16 @@
 import {
   createPhotographerRequestSchema,
+  photographerEventsResponseSchema,
   photographerResponseSchema,
   teamListResponseSchema,
   updatePhotographerRequestSchema,
   type CreatePhotographerRequest,
   type Photographer,
+  type PhotographerEvent,
   type TeamListResponse,
   type UpdatePhotographerRequest,
 } from '@shotroom/shared';
-import { call } from '../shares/api';
+import { requestJson } from '../api/http';
 
 /** One page of the team. `active` true or false shows only those; left out, everyone. */
 export async function listTeam(
@@ -19,8 +21,11 @@ export async function listTeam(
   if (options.active !== undefined) query.set('active', String(options.active));
   if (options.cursor) query.set('cursor', options.cursor);
   const suffix = query.size > 0 ? `?${query}` : '';
-  const response = await call(`/team${suffix}`, { signal: options.signal }, fetchApi);
-  return teamListResponseSchema.parse(await response.json());
+  return requestJson(teamListResponseSchema, `/team${suffix}`, {
+    signal: options.signal,
+    fetchApi,
+    fallback: 'Could not load the team.',
+  });
 }
 
 /** Everyone on the team who can be put on an event, all pages. */
@@ -39,9 +44,13 @@ export async function createPhotographer(
   input: CreatePhotographerRequest,
   fetchApi?: typeof fetch,
 ): Promise<Photographer> {
-  const body = createPhotographerRequestSchema.parse(input);
-  const response = await call('/team', { method: 'POST', body: JSON.stringify(body) }, fetchApi);
-  return photographerResponseSchema.parse(await response.json()).photographer;
+  const answer = await requestJson(photographerResponseSchema, '/team', {
+    method: 'POST',
+    body: createPhotographerRequestSchema.parse(input),
+    fetchApi,
+    fallback: 'The person could not be added.',
+  });
+  return answer.photographer;
 }
 
 /** Changes someone's details, or takes them off the team with `active: false`. */
@@ -50,11 +59,25 @@ export async function updatePhotographer(
   change: UpdatePhotographerRequest,
   fetchApi?: typeof fetch,
 ): Promise<Photographer> {
-  const body = updatePhotographerRequestSchema.parse(change);
-  const response = await call(
-    `/team/${encodeURIComponent(id)}`,
-    { method: 'PATCH', body: JSON.stringify(body) },
+  const answer = await requestJson(photographerResponseSchema, `/team/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: updatePhotographerRequestSchema.parse(change),
     fetchApi,
+    fallback: 'The change could not be saved.',
+  });
+  return answer.photographer;
+}
+
+/** Their events from today on, soonest first, each with the others it shares a day with. */
+export async function listPhotographerEvents(
+  id: string,
+  signal?: AbortSignal,
+  fetchApi?: typeof fetch,
+): Promise<PhotographerEvent[]> {
+  const answer = await requestJson(
+    photographerEventsResponseSchema,
+    `/team/${encodeURIComponent(id)}/events`,
+    { signal, fetchApi, fallback: "Could not load this person's events." },
   );
-  return photographerResponseSchema.parse(await response.json()).photographer;
+  return answer.events;
 }

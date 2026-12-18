@@ -27,7 +27,8 @@ test("a studio's pages show the studio, by its host and by its path", async ({ p
   await expect(page.getByRole('button', { name: 'Create studio' })).toBeDisabled();
   await page.getByLabel('Address (optional)').fill(slug);
   await page.getByRole('button', { name: 'Create studio' }).click();
-  await expect(page.getByRole('heading', { name: 'All photos' })).toBeVisible();
+  // A new studio lands on Home.
+  await expect(page.getByRole('heading', { level: 1, name: 'Home' })).toBeVisible();
 
   // The header and the tab show the studio; the product is only in the footer.
   const sidebar = page.getByRole('complementary');

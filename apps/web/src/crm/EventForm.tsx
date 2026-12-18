@@ -1,7 +1,6 @@
 import {
-  EVENT_MAX_DAYS,
   createEventRequestSchema,
-  type CreateEventRequest,
+  type EventClash,
   type Photographer,
   type ProjectDetail,
 } from '@shotroom/shared';
@@ -9,23 +8,27 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { SessionEndedError } from '../photos/api';
 import { Button, ButtonLink } from '../ui/Button';
-import { ChipToggle } from '../ui/ChipToggle';
-import { FormField, SelectField } from '../ui/FormField';
-import { createEvent } from './eventsApi';
+import { SelectField } from '../ui/FormField';
+import {
+  CrewPicker,
+  DoubleBookingWarning,
+  EVENT_FIELD_ERRORS,
+  EventFieldset,
+  eventRequest,
+  useEventDraft,
+  type EventFieldErrors,
+} from './EventFields';
+import { createEvent, doubleBookingOf } from './eventsApi';
 import { errorText, fieldErrors, focusFirstInvalid } from './format';
 import { getProject } from './projectsApi';
 import { listActiveTeam } from './teamApi';
 
-const EVENT_FIELD_ERRORS = {
-  name: 'Enter a name for the event, up to 120 characters.',
-  date: 'Pick a date, or leave it empty.',
-  startTime: 'Enter a time such as 16:30, or leave it empty.',
-  days: `Enter a number of days from 1 to ${EVENT_MAX_DAYS}.`,
-  location: 'Use up to 200 characters for the place.',
-  photographers: 'Choose up to 20 photographers.',
-};
+const CREW_ID = 'event-crew';
 
-/** Adds an event to a project: the day, the place, how long, and who is shooting. */
+/**
+ * Adds an event to a project: the day, the place, how long, and who is shooting as what. Someone who
+ * is already on another event that day is not booked twice without the studio saying so.
+ */
 export function EventForm({ onSessionEnded }: { onSessionEnded: () => void }) {
   const { projectId = '' } = useParams();
   const navigate = useNavigate();
@@ -33,17 +36,11 @@ export function EventForm({ onSessionEnded }: { onSessionEnded: () => void }) {
   const [team, setTeam] = useState<Photographer[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [name, setName] = useState('');
-  const [date, setDate] = useState('');
-  const [startTime, setStartTime] = useState('');
-  const [days, setDays] = useState('1');
-  const [location, setLocation] = useState('');
-  const [crew, setCrew] = useState<ReadonlySet<string>>(new Set());
+  const [draft, change] = useEventDraft();
   const [reminder, setReminder] = useState('week');
-  const [errors, setErrors] = useState<Partial<Record<keyof typeof EVENT_FIELD_ERRORS, string>>>(
-    {},
-  );
+  const [errors, setErrors] = useState<EventFieldErrors>({});
   const [error, setError] = useState<string | null>(null);
+  const [clashes, setClashes] = useState<EventClash[] | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -61,45 +58,37 @@ export function EventForm({ onSessionEnded }: { onSessionEnded: () => void }) {
     return () => controller.abort();
   }, [projectId, onSessionEnded]);
 
-  function toggle(id: string, on: boolean) {
-    setCrew((current) => {
-      const next = new Set(current);
-      if (on) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-  }
-
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    const input: CreateEventRequest = {
-      name,
-      date: date || null,
-      startTime,
-      days: days.trim() === '' ? Number.NaN : Number(days),
-      location,
-      // In the order the team list shows them.
-      photographers: (team ?? [])
-        .filter((person) => crew.has(person.id))
-        .map((person) => ({ photographerId: person.id })),
-    };
-    const checked = createEventRequestSchema.safeParse(input);
-    if (!checked.success) {
-      setErrors(fieldErrors(checked.error.issues, EVENT_FIELD_ERRORS));
-      focusFirstInvalid(event.currentTarget as HTMLFormElement);
-      return;
-    }
-    setErrors({});
+  async function save(allowDoubleBooking: boolean) {
     setBusy(true);
     setError(null);
     try {
-      await createEvent(projectId, input);
+      await createEvent(projectId, { ...eventRequest(draft, team ?? []), allowDoubleBooking });
       void navigate(`/projects/${projectId}`);
     } catch (failure) {
-      if (failure instanceof SessionEndedError) return onSessionEnded();
-      setError(errorText(failure, 'The event could not be saved.'));
       setBusy(false);
+      if (failure instanceof SessionEndedError) return onSessionEnded();
+      const booked = doubleBookingOf(failure);
+      if (booked) return setClashes(booked.clashes);
+      setClashes(null);
+      setError(errorText(failure, 'The event could not be saved.'));
     }
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const checked = createEventRequestSchema.safeParse(eventRequest(draft, team ?? []));
+    if (!checked.success) {
+      setErrors(fieldErrors(checked.error.issues, EVENT_FIELD_ERRORS));
+      focusFirstInvalid(event.currentTarget);
+      return;
+    }
+    setErrors({});
+    void save(false);
+  }
+
+  function cancelDoubleBooking() {
+    setClashes(null);
+    document.getElementById(CREW_ID)?.focus();
   }
 
   if (loadError) {
@@ -128,90 +117,35 @@ export function EventForm({ onSessionEnded }: { onSessionEnded: () => void }) {
         className="crm-card crm-form"
         style={{ gap: 'var(--space-6)' }}
         noValidate
-        onSubmit={(formEvent) => void submit(formEvent)}
+        onSubmit={submit}
       >
-        <fieldset className="crm-fieldset crm-grid-2">
-          <legend>When and where</legend>
-          <FormField
-            className="full"
-            label="Event name"
-            value={name}
-            onChange={(change) => setName(change.target.value)}
-            error={errors.name}
-            placeholder="Sangeet"
-            required
-            autoFocus
-          />
-          <FormField
-            label="Date"
-            type="date"
-            value={date}
-            onChange={(change) => setDate(change.target.value)}
-            error={errors.date}
-          />
-          <FormField
-            label="Start time"
-            type="time"
-            value={startTime}
-            onChange={(change) => setStartTime(change.target.value)}
-            error={errors.startTime}
-          />
-          <FormField
-            label="Days"
-            type="number"
-            inputMode="numeric"
-            min={1}
-            max={EVENT_MAX_DAYS}
-            value={days}
-            onChange={(change) => setDays(change.target.value)}
-            error={errors.days}
-            hint="How many days in a row it runs, from the date."
-          />
-          <FormField
-            className="full"
-            label="Place"
-            value={location}
-            onChange={(change) => setLocation(change.target.value)}
-            error={errors.location}
-            placeholder="Jaipur, Rajasthan"
-            hint="Shown to your team with the event."
-          />
-        </fieldset>
+        <EventFieldset
+          draft={draft}
+          onChange={(next) => {
+            change(next);
+            setClashes(null);
+          }}
+          errors={errors}
+          nameAutoFocus
+        />
 
-        <fieldset className="crm-fieldset" aria-describedby="crew-hint">
-          <legend>Photographers</legend>
-          {team.length === 0 ? (
-            <p className="crm-note">
-              No one on the team yet. <Link to="/team">Add people on the Team page</Link>, then come
-              back.
-            </p>
-          ) : (
-            <div className="crm-chips">
-              {team.map((person) => (
-                <ChipToggle
-                  key={person.id}
-                  pressed={crew.has(person.id)}
-                  onChange={(on) => toggle(person.id, on)}
-                >
-                  {person.name}
-                </ChipToggle>
-              ))}
-            </div>
-          )}
-          <p id="crew-hint" className="ui-field-hint">
-            {crew.size === 0
-              ? 'No one chosen yet. Clients do not see the crew.'
-              : `${crew.size} chosen. Clients do not see the crew.`}
-          </p>
-          {errors.photographers && <p className="ui-field-error">{errors.photographers}</p>}
-        </fieldset>
+        <CrewPicker
+          id={CREW_ID}
+          team={team}
+          crew={draft.crew}
+          onChange={(crew) => {
+            change({ crew });
+            setClashes(null);
+          }}
+          error={errors.photographers}
+        />
 
         <fieldset className="crm-fieldset">
           <legend>Reminder</legend>
           <SelectField
             label="Send reminder"
             value={reminder}
-            onChange={(change) => setReminder(change.target.value)}
+            onChange={(next) => setReminder(next.target.value)}
             hint="Reminders are not sent yet. This choice is not saved."
           >
             <option value="week">1 week before, on WhatsApp and Gmail</option>
@@ -220,6 +154,14 @@ export function EventForm({ onSessionEnded }: { onSessionEnded: () => void }) {
           </SelectField>
         </fieldset>
 
+        {clashes && (
+          <DoubleBookingWarning
+            clashes={clashes}
+            busy={busy}
+            onAddAnyway={() => void save(true)}
+            onCancel={cancelDoubleBooking}
+          />
+        )}
         {error && (
           <p role="alert" className="crm-error">
             {error}
@@ -232,8 +174,8 @@ export function EventForm({ onSessionEnded }: { onSessionEnded: () => void }) {
             <ButtonLink variant="ghost" to={`/projects/${project.id}`}>
               Cancel
             </ButtonLink>
-            <Button type="submit" disabled={busy}>
-              {busy ? 'Saving…' : 'Save event'}
+            <Button type="submit" disabled={busy || clashes !== null}>
+              {busy && !clashes ? 'Saving…' : 'Save event'}
             </Button>
           </div>
         </div>

@@ -12,11 +12,20 @@ import type { Selection } from './LibrarySelection';
 export function libraryTiles(
   uploads: readonly LocalUpload[],
   photos: readonly LibraryPhoto[] | null,
-  filter: { view: LibraryView; tag: string | null; projectId: string | null },
+  filter: {
+    view: LibraryView;
+    tag: string | null;
+    projectId: string | null;
+    eventId?: string | null;
+  },
 ): Tile[] {
   const withUploads = !filter.tag && (filter.view === 'all' || filter.view === 'processing');
   const mine = withUploads
-    ? uploads.filter((upload) => !filter.projectId || upload.project.id === filter.projectId)
+    ? uploads.filter(
+        (upload) =>
+          (!filter.projectId || upload.project.id === filter.projectId) &&
+          (!filter.eventId || upload.event?.id === filter.eventId),
+      )
     : [];
   return mergeTiles(mine, photos ?? []);
 }

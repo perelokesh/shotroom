@@ -64,6 +64,8 @@ export const md5Schema = z.string().regex(/^[A-Za-z0-9+/]{22}==$/);
 export const createUploadRequestSchema = z.object({
   /** The project the photo belongs to. Every photo belongs to one. */
   projectId: z.uuid(),
+  /** Optional: an event of that project the photo is filed under, such as the Haldi. */
+  eventId: z.uuid().optional(),
   filename: z.string().trim().min(1).max(255),
   bytes: z.number().int().positive().max(UPLOAD_MAX_FILE_BYTES),
   /**
@@ -92,6 +94,11 @@ export type UploadedPart = z.infer<typeof uploadedPartSchema>;
 
 export const completeUploadRequestSchema = z.object({
   parts: z.array(uploadedPartSchema).min(1).max(10_000),
+  /**
+   * A random id the browser makes for each batch of files it sends together. Files of one batch into
+   * one project are one line of the activity log. Left out: the file is a line of its own.
+   */
+  batchId: z.uuid().optional(),
 });
 export type CompleteUploadRequest = z.infer<typeof completeUploadRequestSchema>;
 

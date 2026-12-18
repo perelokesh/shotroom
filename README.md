@@ -63,7 +63,10 @@ Open http://localhost:5173. It shows whether the database and storage are reacha
 | `pnpm verify:delete`        | Check that deleting photos works, per studio only  |
 | `pnpm verify:unfinished`    | Check that unfinished uploads never get stuck      |
 | `pnpm verify:sharing`       | Check share links, client gallery and downloads    |
-| `pnpm verify`               | All six verify scripts, one after another          |
+| `pnpm verify:crm`           | Check enquiries, projects and events, per studio   |
+| `pnpm verify:activity`      | Check the activity log: order, rollback, isolation |
+| `pnpm verify:home`          | Check Home: each section, counts, isolation        |
+| `pnpm verify`               | Every verify script, one after another             |
 | `pnpm e2e`                  | Browser test of the main flow (needs `pnpm dev`)   |
 
 ## Local services
