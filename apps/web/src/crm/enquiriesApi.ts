@@ -4,7 +4,9 @@ import {
   createEnquiryRequestSchema,
   enquiryListResponseSchema,
   enquiryResponseSchema,
+  enquiryStatusRequestSchema,
   updateEnquiryRequestSchema,
+  type EnquiryStatusRequest,
   type ConvertEnquiryRequest,
   type ConvertEnquiryResponse,
   type CreateEnquiryRequest,
@@ -59,20 +61,56 @@ export async function updateEnquiry(
   return answer.enquiry;
 }
 
+/** Moves the enquiry (New, Talking, Not booked with a reason). Booked comes from Confirm deal. */
+export async function setEnquiryStatus(
+  id: string,
+  change: EnquiryStatusRequest,
+  fetchApi?: typeof fetch,
+): Promise<Enquiry> {
+  const answer = await requestJson(
+    enquiryResponseSchema,
+    `/enquiries/${encodeURIComponent(id)}/status`,
+    {
+      method: 'POST',
+      body: enquiryStatusRequestSchema.parse(change),
+      fetchApi,
+      fallback: 'The status could not be changed.',
+    },
+  );
+  return answer.enquiry;
+}
+
 /**
  * Confirms the deal: the enquiry becomes BOOKED, with a client, a project and, when given, its first
- * event and team. A double booking is refused with a RequestError whose answer lists the clashes
- * (see doubleBookingOf); send it again with `allowDoubleBooking: true` to book anyway.
+ * event, team and instalment plan. `idempotencyKey` is made once per form, so a double click or a
+ * retry books it once. A double booking is refused with a RequestError whose answer lists the
+ * clashes (see doubleBookingOf); send it again with `acknowledgeClash: true` to book anyway.
  */
 export async function convertEnquiry(
   id: string,
   input: ConvertEnquiryRequest = {},
+  idempotencyKey?: string,
   fetchApi?: typeof fetch,
 ): Promise<ConvertEnquiryResponse> {
   return requestJson(convertEnquiryResponseSchema, `/enquiries/${encodeURIComponent(id)}/convert`, {
     method: 'POST',
     body: convertEnquiryRequestSchema.parse(input),
+    headers: idempotencyKey ? { 'idempotency-key': idempotencyKey } : {},
     fetchApi,
     fallback: 'The deal could not be confirmed.',
   });
+}
+
+/** One enquiry, for the Confirm deal page. */
+export async function getEnquiry(
+  id: string,
+  signal?: AbortSignal,
+  fetchApi?: typeof fetch,
+): Promise<Enquiry> {
+  const answer = await requestJson(enquiryResponseSchema, `/enquiries/${encodeURIComponent(id)}`, {
+    signal,
+    fetchApi,
+    fallback: 'Could not load the enquiry.',
+  });
+  return answer.enquiry;
 }

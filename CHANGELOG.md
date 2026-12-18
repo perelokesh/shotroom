@@ -4,10 +4,50 @@ What changed in Shotroom, in words a studio understands. Newest first. Versionin
 
 ## [Unreleased]
 
+### Changed
+
+- Phones, tablets and desktops: on a phone every list shows one card per row instead of a table that ran off the screen. On a tablet the sidebar shrinks to icons and wide tables scroll inside their card. On a wide screen the page stops at 1440 px. Page titles get smaller on a phone, and buttons are at least 44 px tall on touch screens.
+- Enquiry details, Log enquiry and Add person open as a sheet over the list on a phone or tablet, so tapping a row no longer jumps to the bottom of the page. On a desktop they stay beside the list.
+- Confirm deal has its own page (/enquiries/…/confirm), with room for the whole form. Cancel goes back to the enquiry.
+- Team: a row opens that person's page, which now has their phone, email and Deactivate. The list has one Status column instead of a status and a "Can be booked" switch. Members see the team but not Add person or Deactivate, and the page says only the owner can change it.
+- A project's Gallery tab lists its links with Copy, Change, Turn off and who looked. It no longer repeats Share gallery, which stays in the project header. The Links page is now "All galleries", linked from that tab.
+- Clients shows the people you booked. People who only gave their name in a gallery are under "Gallery visitors", with "Everyone" for both.
+- Enquiries: the separate "Not booked" button is gone. Choose Not booked in Status, which asks why.
+- "Studio settings" is now "Settings", the same as the sidebar. An address that does not exist shows "Page not found" with a link to Home.
+
+- The sidebar has six places for everyone: Home, Enquiries, Projects, Clients, Team and Settings (members can see Settings but not change it). On a phone, a bar at the bottom holds Home, Enquiries, Projects, Team and More. All photos, Share links and Activity are no longer in the sidebar: open them from a project, or from "Recent activity" on Home (ADR 0022).
+- A project is now a hub with six tabs: Overview, Events, Photos, Gallery, Payments and Activity. Its header reads like "Wedding 14 Feb 2027 · Rambagh Palace · Confirmed · Paid ₹0 of ₹3,00,000", with Share gallery and Upload. Overview shows who shoots each event, marks anyone also on another event those days, and says what is next.
+- Events have a first and a last day instead of a date and a number of days, a venue, and can be cancelled from the event's Edit page. A cancelled event no longer counts as a clash. The reminder choice is shown but not sent yet.
+- Every day you see (today, tomorrow, overdue, event days) is the day in India, wherever your computer is.
+- If someone else changed a record while you were editing it, saving says "This changed while you were editing. Reload to see the latest." and keeps what you typed.
+
 ### Added
 
+- Projects: "New project" for a booking without an enquiry, for one of your clients or a new one. A total needs an instalment plan that adds up to it, also when starting a project from a client's page (this used to fail).
+- A project's Overview has its details (wedding day, photos due, notes) with "Edit details", and "Mark completed" for the owner once the photos are delivered. "Mark delivered" asks once before it saves.
+- An enquiry's details can be corrected with "Edit details".
+- Delete project, for the owner, on a project's Overview. It asks once, and a project that still has photos is refused until they are moved or deleted.
+- Team: "Edit details" on a person's page corrects their name, phone, email and what they do.
+- New project, Log enquiry, Edit enquiry, Add a person and Edit person share one form: the title and Close on top, the fields in two columns on a desktop, then Save and Cancel. On a desktop it opens above the list; on a phone or tablet, as a sheet.
+- Uploading from inside a project files the photos into that project: the dialog names it and no longer lists every project of the studio.
+- The Events tab has a header with how many events and their days on the left and Add event on the right, and an empty state that explains what to add. The Gallery tab has the same header.
+- Opening a photo in the studio shows the photo and its name only. The Original file, Full-size JPEG and Web size buttons are gone from the studio viewer (clients still download from their gallery, as each link allows). Its type, size, pixels, date, tags and SHA-256 sit behind a details (i) button: they appear on hover or keyboard focus, and a click or tap keeps them open.
+- Removed code nothing used any more: the old switch control, a photo-counting helper, and the styles of screens that are gone (the old clients table, Links headings, the person side panel).
+- A gallery link's Open is now an eye icon at the end of its row, and every control on a link, and each photo in the client's gallery, shows a pointer on hover.
+- The All photos page is gone, so photos from different clients are never shown together. Photos are seen and added only inside their project (its Photos tab) or one of its events. The old /photos address shows "Page not found".
+
+- Enquiries: where they came from, the dates they asked about, the quote and a call-back day. Moving an enquiry to Not booked asks why.
+- Confirm deal takes the total, the day the photos are due and an instalment plan ("Plan three instalments", "Split evenly"), which must add up to the total. A double click books the deal once.
+- Payments tab: the instalment plan with due days and amounts, which can be changed until something is paid. Recording payments comes in the next update.
+- Delivery: a project moves to "Photos in" when photos are uploaded and to "Gallery sent" when a link is shared. Mark it delivered from the Overview; only the owner can move it back, with a reason. Home lists a delivery that is past its due day.
+- Clients: a page per client with their projects, details and private notes, and "New project" to book them again.
+- Team: a page per person with their coming events and every pair of them that share a day.
+- Projects can be filtered by status, delivery and wedding date.
+- Home: a five-step "Get started" list for a new studio (logo or tagline, team, first enquiry, first photos, first gallery), hidden once all five are done. The next two weeks are grouped by week, and enquiries show on their call-back day.
+- The activity log records enquiries, status and delivery changes, team changes, instalment plans, clashes kept on purpose, links turned off, and gallery visits, likes and downloads (grouped per link and day).
+
 - Home: the first page is now Home. It shows tomorrow's events with who shoots them and any clash, the events of the next two weeks, the work waiting (events over with no photos, enquiries with no reply in three days, links that end within a week) and the newest activity, each with how many there are and a link to the full list. Payments due reads "Payments start with the next update" until payments exist.
-- Uploading: All photos has moved to its own page (All photos in the sidebar), and a project's Overview has its own "Add photos", which uploads into that project.
+- Uploading: a project's Overview has its own "Add photos", which uploads into that project. (All photos had its own page for a while; it has since been removed.)
 - Events have their own page: open one from a project, Home or a person on Team to see its date, place and photographers, and the photos filed under it. Photos added there go straight under that event, so Home stops listing it as over with no photos.
 - Confirm deal: confirming an enquiry now opens a form with the client (name, email, phone), the project name and the first event with its date, place and photographers, each with their role on the day. One click makes all of it and opens the project (ADR 0021).
 - Double booking: if a photographer is already on another event that day, the event form and Confirm deal say who and where, and offer "Add anyway" or "Cancel". Nothing is saved until you choose.

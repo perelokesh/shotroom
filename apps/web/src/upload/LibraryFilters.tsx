@@ -7,6 +7,7 @@ import {
 import { useEffect, useState, type ReactNode } from 'react';
 import { SessionEndedError } from '../api/http';
 import { listAllProjects } from '../crm/projectsApi';
+import { Button } from '../ui/Button';
 
 const FILTER_LABELS: Record<LibraryView, string> = {
   all: 'All',
@@ -14,31 +15,6 @@ const FILTER_LABELS: Record<LibraryView, string> = {
   processing: 'In progress',
   deleted: 'Recently deleted',
 };
-
-/** All photos only: which project the library shows. */
-export function ProjectFilter({
-  projects,
-  value,
-  onChange,
-}: {
-  projects: readonly Project[];
-  value: string | null;
-  onChange: (projectId: string | null) => void;
-}) {
-  return (
-    <label className="library-filter">
-      <span className="visually-hidden">Project</span>
-      <select value={value ?? ''} onChange={(event) => onChange(event.target.value || null)}>
-        <option value="">All projects</option>
-        {projects.map((candidate) => (
-          <option key={candidate.id} value={candidate.id}>
-            {candidate.name}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
 
 /** The filter chips (a filter shows only when it has photos) and the studio's tags. */
 export function LibraryFilters({
@@ -91,7 +67,7 @@ export function LibraryFilters({
   );
 }
 
-/** The studio's projects, newest first, for the upload dialog, Move and the filter. */
+/** The studio's projects, newest first, for the upload dialog and Move. */
 export function useProjectChoices(onSessionEnded: () => void): Project[] | null {
   const [projects, setProjects] = useState<Project[] | null>(null);
   useEffect(() => {
@@ -108,11 +84,10 @@ export function useProjectChoices(onSessionEnded: () => void): Project[] | null 
   return projects;
 }
 
-/** The heading with its actions (project filter, Select, Add photos), and the loading line. */
+/** The heading with its actions (Select, Add photos), and the loading line. */
 export function LibraryHead({
   title,
   showActions,
-  filter,
   canSelect,
   onSelect,
   addButton,
@@ -121,12 +96,6 @@ export function LibraryHead({
 }: {
   title: string;
   showActions: boolean;
-  /** All photos only: the project filter, shown once there are projects. */
-  filter: {
-    projects: readonly Project[] | null;
-    value: string | null;
-    onChange: (projectId: string | null) => void;
-  } | null;
   /** Null while selecting: the selection bar is shown instead. */
   canSelect: boolean | null;
   onSelect: () => void;
@@ -140,24 +109,21 @@ export function LibraryHead({
         <h2 id="library-heading">{title}</h2>
         {showActions && (
           <div className="library-actions">
-            {filter?.projects && filter.projects.length > 0 && (
-              <ProjectFilter {...filter} projects={filter.projects} />
-            )}
             {canSelect !== null && (
-              <button className="quiet" disabled={!canSelect} onClick={onSelect}>
+              <Button variant="ghost" disabled={!canSelect} onClick={onSelect}>
                 Select
-              </button>
+              </Button>
             )}
             {addButton}
           </div>
         )}
       </div>
       {error && (
-        <p role="alert" className="bad">
+        <p role="alert" className="crm-error">
           {error}
         </p>
       )}
-      {loading && !error && <p className="muted">Loading your photos…</p>}
+      {loading && !error && <p className="crm-k">Loading your photos…</p>}
     </>
   );
 }

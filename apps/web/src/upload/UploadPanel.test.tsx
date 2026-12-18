@@ -85,10 +85,14 @@ describe('UploadPanel', () => {
 
     const { container } = render(
       <MemoryRouter>
-        <UploadPanel onSessionEnded={() => {}} uploads={uploads} />
+        <UploadPanel
+          onSessionEnded={() => {}}
+          project={{ id: 'p1', name: 'Wedding' }}
+          uploads={uploads}
+        />
       </MemoryRouter>,
     );
-    await screen.findByText('No photos yet. Choose photos or drop them here');
+    await screen.findByText('No photos in Wedding yet. Choose photos or drop them here');
     expect(libraryRequests).toHaveLength(1);
 
     const input = container.querySelector<HTMLInputElement>('input[type=file]')!;
@@ -143,7 +147,11 @@ describe('UploadPanel', () => {
     const input = container.querySelector<HTMLInputElement>('input[type=file]')!;
     await userEvent.upload(input, [new File(['x'], 'IMG_1.jpg')]);
     const dialog = await screen.findByRole('dialog');
-    await screen.findByText('Into Sangeet, in Wedding. You can move them later.');
+    await waitFor(() =>
+      expect(dialog.querySelector('.upload-into')?.textContent).toBe(
+        'Into Sangeet, in Wedding. You can move them later.',
+      ),
+    );
     expect(dialog.querySelector('select')).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Upload 1 photo' }));
     await waitFor(() => expect(createUpload).toHaveBeenCalledWith(expect.anything(), 'p1', 'e1'));
@@ -164,10 +172,10 @@ describe('UploadPanel', () => {
     );
     const { container } = render(
       <MemoryRouter>
-        <UploadPanel onSessionEnded={() => {}} />
+        <UploadPanel onSessionEnded={() => {}} project={{ id: 'p1', name: 'Wedding' }} />
       </MemoryRouter>,
     );
-    await screen.findByText('No photos yet. Choose photos or drop them here');
+    await screen.findByText('No photos in Wedding yet. Choose photos or drop them here');
     const accept = container.querySelector('input[type=file]')!.getAttribute('accept')!;
     expect(accept.split(',').sort()).toEqual(
       ['.arw', '.cr2', '.cr3', '.dng', '.jpeg', '.jpg', '.nef', '.orf', '.raf', '.rw2'].sort(),

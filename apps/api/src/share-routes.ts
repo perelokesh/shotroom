@@ -209,7 +209,7 @@ export function registerStudioShareRoutes(
     const member = await ownerGuard(request, reply);
     if (!member) return reply;
     const { id } = request.params;
-    if (!UUID.test(id) || !(await deps.repo.revoke(member.companyId, id))) {
+    if (!UUID.test(id) || !(await deps.repo.revoke(member.companyId, id, member.userId))) {
       return fail(reply, 404, 'Link not found, or already turned off.');
     }
     return reply.code(204).send();

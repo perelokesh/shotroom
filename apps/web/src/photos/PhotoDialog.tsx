@@ -1,13 +1,12 @@
 import type { LibraryPhoto } from '@shotroom/shared';
-import { DOWNLOAD_QUALITIES } from '@shotroom/shared';
-import { useEffect, useMemo, useRef } from 'react';
-import { DownloadButtons } from '../shares/DownloadButtons';
-import { studioDownload } from '../shares/api';
+import { useEffect, useRef, useState } from 'react';
 import { formatBytes } from '../upload/format';
 import { formatDimensions, formatTakenAt, tileMessage } from './photos';
 
 /**
- * One photo large, with what is known about the original. The arrow keys (or the buttons) move to the
+ * One photo large. What is known about the original (type, size, pixels, when it was taken, tags,
+ * the SHA-256) sits behind the details button: it shows on hover or keyboard focus, and a click or
+ * tap keeps it open, for touch screens. The arrow keys (or the buttons) move to the
  * previous and next photo of the grid, so a studio can check a shoot one photo after another.
  */
 export function PhotoDialog({
@@ -23,9 +22,9 @@ export function PhotoDialog({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const photo = photos[index]!;
-  const ask = useMemo(() => studioDownload(photo.id), [photo.id]);
   const hasPrevious = index > 0;
   const hasNext = index < photos.length - 1;
+  const [pinned, setPinned] = useState(false);
 
   // showModal() traps the keyboard focus inside the dialog, closes it on Escape, and puts the focus
   // back on the tile that opened it.
@@ -69,6 +68,49 @@ export function PhotoDialog({
         <span className="photo-dialog-count">
           {index + 1} / {photos.length}
         </span>
+        <div className="photo-info" data-open={pinned || undefined}>
+          <button
+            type="button"
+            className="photo-info-button"
+            aria-label="Photo details"
+            aria-expanded={pinned}
+            aria-controls="photo-details"
+            onClick={() => setPinned((open) => !open)}
+          >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 11v5M12 8h.01" />
+            </svg>
+          </button>
+          <dl id="photo-details" className="facts photo-details" aria-label="Photo details">
+            {facts.map(([label, value]) =>
+              value ? (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd>{value}</dd>
+                </div>
+              ) : null,
+            )}
+            {photo.sha256 && (
+              <div>
+                <dt>SHA-256 of the original</dt>
+                <dd>
+                  <code>{photo.sha256}</code>
+                </dd>
+              </div>
+            )}
+          </dl>
+        </div>
         <form method="dialog">
           <button type="submit" className="quiet">
             Close
@@ -106,27 +148,6 @@ export function PhotoDialog({
           This is the same file as {photo.duplicateOf.originalFilename}, uploaded earlier. Delete
           one of them if you do not need both.
         </p>
-      )}
-      <dl className="facts">
-        {facts.map(([label, value]) =>
-          value ? (
-            <div key={label}>
-              <dt>{label}</dt>
-              <dd>{value}</dd>
-            </div>
-          ) : null,
-        )}
-        {photo.sha256 && (
-          <div>
-            <dt>SHA-256 of the original</dt>
-            <dd>
-              <code>{photo.sha256}</code>
-            </dd>
-          </div>
-        )}
-      </dl>
-      {photo.status === 'UPLOADED' && !photo.deletedAt && (
-        <DownloadButtons ask={ask} qualities={DOWNLOAD_QUALITIES} />
       )}
     </dialog>
   );

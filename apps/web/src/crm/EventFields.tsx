@@ -1,70 +1,74 @@
-// The parts of an event form that the event page and "Confirm deal" share: the day and place, who
+// The parts of an event form that the event page and "Confirm deal" share: the days and place, who
 // shoots it and as what, and the warning when someone would be on two events at once.
 import {
   EVENT_MAX_DAYS,
+  EVENT_ROLES,
   type CreateEventRequest,
   type EventClash,
+  type EventRole,
   type Photographer,
 } from '@shotroom/shared';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { Button } from '../ui/Button';
 import { ChipToggle } from '../ui/ChipToggle';
-import { FormField } from '../ui/FormField';
-import { PROFESSION_LABELS, formatEventDays } from './format';
+import { FormField, SelectField } from '../ui/FormField';
+import { EVENT_ROLE_LABELS, formatEventDays } from './format';
 
 export const EVENT_FIELD_ERRORS = {
   name: 'Enter a name for the event, up to 120 characters.',
-  date: 'Pick a date, or leave it empty.',
+  dateFrom: 'Pick the first day, or leave both days empty.',
+  dateTo: `Pick a last day on or after the first, at most ${EVENT_MAX_DAYS} days in all.`,
   startTime: 'Enter a time such as 16:30, or leave it empty.',
-  days: `Enter a number of days from 1 to ${EVENT_MAX_DAYS}.`,
-  location: 'Use up to 200 characters for the place.',
-  photographers: 'Choose up to 20 photographers, and keep each role under 60 characters.',
+  venue: 'Use up to 200 characters for the venue.',
+  photographers: 'Choose up to 20 people, each once.',
 };
 export type EventFieldErrors = Partial<Record<keyof typeof EVENT_FIELD_ERRORS, string>>;
+
+/** Who shoots an event, and their part on it ('' for none). */
+export type Crew = ReadonlyMap<string, EventRole | ''>;
 
 /** What the studio types for an event, as text, before it is checked. */
 export interface EventDraft {
   name: string;
-  date: string;
+  dateFrom: string;
+  /** Empty: the same day as dateFrom. */
+  dateTo: string;
   startTime: string;
-  days: string;
-  location: string;
-  /** Who shoots it, and the role they have on this event ('' for none). */
-  crew: ReadonlyMap<string, string>;
+  venue: string;
+  crew: Crew;
 }
 
 export const emptyEventDraft = (start: Partial<EventDraft> = {}): EventDraft => ({
   name: '',
-  date: '',
+  dateFrom: '',
+  dateTo: '',
   startTime: '',
-  days: '1',
-  location: '',
+  venue: '',
   crew: new Map(),
   ...start,
 });
 
-/** The draft as a request, with the crew in the order the team list shows them. */
+/** The crew as a request, in the order the team list shows them. */
+export function crewRequest(crew: Crew, team: readonly Photographer[]) {
+  return team
+    .filter((person) => crew.has(person.id))
+    .map((person) => ({ photographerId: person.id, role: crew.get(person.id) || null }));
+}
+
+/** The draft as a request. */
 export function eventRequest(draft: EventDraft, team: readonly Photographer[]): CreateEventRequest {
   return {
     name: draft.name,
-    date: draft.date || null,
+    dateFrom: draft.dateFrom || null,
+    dateTo: draft.dateFrom ? draft.dateTo || draft.dateFrom : null,
     startTime: draft.startTime,
-    days: draft.days.trim() === '' ? Number.NaN : Number(draft.days),
-    location: draft.location,
-    photographers: team
-      .filter((person) => draft.crew.has(person.id))
-      .map((person) => ({ photographerId: person.id, role: draft.crew.get(person.id) ?? '' })),
+    venue: draft.venue,
+    photographers: crewRequest(draft.crew, team),
   };
 }
 
-/** The role someone usually has, from what they do: a videographer shoots video. */
-function usualRole(person: Photographer): string {
-  const first = person.professions[0];
-  return first ? PROFESSION_LABELS[first] : '';
-}
-
-/** Name, date, start time, days and place. */
+/** Name, first and last day, start time and venue. */
 export function EventFieldset({
   draft,
   onChange,
@@ -92,11 +96,20 @@ export function EventFieldset({
         autoFocus={nameAutoFocus}
       />
       <FormField
-        label="Date"
+        label="First day"
         type="date"
-        value={draft.date}
-        onChange={(change) => onChange({ date: change.target.value })}
-        error={errors.date}
+        value={draft.dateFrom}
+        onChange={(change) => onChange({ dateFrom: change.target.value })}
+        error={errors.dateFrom}
+      />
+      <FormField
+        label="Last day"
+        type="date"
+        value={draft.dateTo}
+        min={draft.dateFrom || undefined}
+        onChange={(change) => onChange({ dateTo: change.target.value })}
+        error={errors.dateTo}
+        hint="Leave empty for a one-day event."
       />
       <FormField
         label="Start time"
@@ -106,29 +119,16 @@ export function EventFieldset({
         error={errors.startTime}
       />
       <FormField
-        label="Days"
-        type="number"
-        inputMode="numeric"
-        min={1}
-        max={EVENT_MAX_DAYS}
-        value={draft.days}
-        onChange={(change) => onChange({ days: change.target.value })}
-        error={errors.days}
-        hint="How many days in a row it runs, from the date."
-      />
-      <FormField
-        label="Place"
-        value={draft.location}
-        onChange={(change) => onChange({ location: change.target.value })}
-        error={errors.location}
-        placeholder="Jaipur, Rajasthan"
+        label="Venue"
+        value={draft.venue}
+        onChange={(change) => onChange({ venue: change.target.value })}
+        error={errors.venue}
+        placeholder="Rambagh Palace, Jaipur"
         hint="Shown to your team with the event."
       />
     </fieldset>
   );
 }
-
-const ROLE_SUGGESTIONS = ['Lead photographer', 'Photographer', 'Second shooter', 'Videographer'];
 
 /**
  * The team as chips to put people on the event, and for each one chosen, their role on this event.
@@ -143,20 +143,21 @@ export function CrewPicker({
 }: {
   id: string;
   team: readonly Photographer[];
-  crew: ReadonlyMap<string, string>;
-  onChange: (crew: ReadonlyMap<string, string>) => void;
+  crew: Crew;
+  onChange: (crew: Crew) => void;
   error?: string;
 }) {
   const chosen = team.filter((person) => crew.has(person.id));
 
   function toggle(person: Photographer, on: boolean) {
     const next = new Map(crew);
-    if (on) next.set(person.id, usualRole(person));
+    // The first person chosen leads; the next ones second-shoot. Either can be changed.
+    if (on) next.set(person.id, next.size === 0 ? 'LEAD' : 'SECOND_SHOOTER');
     else next.delete(person.id);
     onChange(next);
   }
 
-  function setRole(personId: string, role: string) {
+  function setRole(personId: string, role: EventRole | '') {
     const next = new Map(crew);
     next.set(personId, role);
     onChange(next);
@@ -164,7 +165,7 @@ export function CrewPicker({
 
   return (
     <fieldset id={id} className="crm-fieldset" aria-describedby={`${id}-hint`} tabIndex={-1}>
-      <legend>Photographers</legend>
+      <legend>Team</legend>
       {team.length === 0 ? (
         <p className="crm-note">
           No one on the team yet. <Link to="/team">Add people on the Team page</Link>, then come
@@ -190,21 +191,20 @@ export function CrewPicker({
       </p>
       {chosen.length > 0 && (
         <div className="crm-roles">
-          <datalist id={`${id}-roles`}>
-            {ROLE_SUGGESTIONS.map((role) => (
-              <option key={role} value={role} />
-            ))}
-          </datalist>
           {chosen.map((person) => (
-            <FormField
+            <SelectField
               key={person.id}
               label={`${person.name}'s role`}
               value={crew.get(person.id) ?? ''}
-              onChange={(change) => setRole(person.id, change.target.value)}
-              list={`${id}-roles`}
-              maxLength={60}
-              placeholder="Second shooter"
-            />
+              onChange={(change) => setRole(person.id, change.target.value as EventRole | '')}
+            >
+              <option value="">No role</option>
+              {EVENT_ROLES.map((role) => (
+                <option key={role} value={role}>
+                  {EVENT_ROLE_LABELS[role]}
+                </option>
+              ))}
+            </SelectField>
           ))}
         </div>
       )}
@@ -214,7 +214,7 @@ export function CrewPicker({
 }
 
 /**
- * Someone chosen is already on another event that day. "Add anyway" saves as it is; "Cancel" goes back
+ * Someone chosen is already on another event those days. "Add anyway" saves as it is; "Cancel" goes back
  * to the form to change the date or the team. Focus moves to the warning, so it is read at once.
  */
 export function DoubleBookingWarning({
@@ -248,13 +248,13 @@ export function DoubleBookingWarning({
       }}
     >
       <p id="double-booking-title" className="crm-warning-title">
-        Already booked that day
+        Already booked those days
       </p>
       <ul id="double-booking-list">
         {clashes.map((clash) => (
           <li key={`${clash.photographer.id}-${clash.event.id}`}>
             {clash.photographer.name} is on {clash.event.name} ({clash.project.name}),{' '}
-            {formatEventDays(clash.event.date, clash.event.days)}.
+            {formatEventDays(clash.event.dateFrom, clash.event.dateTo)}.
           </li>
         ))}
       </ul>

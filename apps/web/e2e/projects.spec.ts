@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
-import { makeProject, pickFiles, signUpWithStudio, upload } from './helpers';
+import { makeProject, signUpWithStudio, upload } from './helpers';
 
 const SAMPLE = fileURLToPath(new URL('./fixtures/e2e-sample.jpg', import.meta.url));
 
@@ -37,25 +37,15 @@ test('a photo uploaded to a project shows on that project only, and its link sho
     await expect(page.getByText('to Priya & Arjun, Wedding')).toBeVisible();
     await expect(page.locator('.lib-tile img')).toHaveCount(1, { timeout: 60_000 });
 
-    // Upload to B from All photos, choosing B in the dialog.
-    await page.getByRole('link', { name: 'All photos' }).click();
-    // Files picked before the new page is there would go to the project page's picker.
-    await expect(page.getByRole('heading', { name: 'All photos' })).toBeVisible();
-    await pickFiles(page, newborn);
-    const dialog = page.getByRole('dialog');
-    // It starts on the project uploaded to last.
-    await expect(dialog.getByLabel('Project').locator('option:checked')).toHaveText(
-      'Priya & Arjun, Wedding',
-    );
-    await dialog.getByLabel('Project').selectOption({ label: 'Meera, Newborn' });
-    await dialog.getByRole('button', { name: 'Upload 1 photo' }).click();
-    await expect(page.locator('.lib-tile img')).toHaveCount(2, { timeout: 60_000 });
+    // Upload to B from B's Photos tab. Its dialog names B and lists no other project.
+    await page.goto(`/projects/${projectB}/photos`);
+    await expect(page.getByRole('heading', { level: 1, name: 'Meera, Newborn' })).toBeVisible();
+    await upload(page, newborn, 'Meera, Newborn');
+    await expect(page.locator('.lib-tile img')).toHaveCount(1, { timeout: 60_000 });
 
-    // All photos filtered by project shows each project's own photo.
-    await page.getByLabel('Project').selectOption({ label: 'Meera, Newborn' });
-    await expect(page.locator('.lib-tile')).toHaveCount(1);
-    await page.getByLabel('Project').selectOption({ label: 'All projects' });
-    await expect(page.locator('.lib-tile')).toHaveCount(2);
+    // There is no studio-wide photo page: every client's photos stay inside their project.
+    await page.goto('/photos');
+    await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
 
     // A's Photos tab shows A's photo only; B's shows B's only.
     const names = async () => {
@@ -95,8 +85,10 @@ test('a photo uploaded to a project shows on that project only, and its link sho
     expect(gallery.photos.map((photo) => photo.filename)).toEqual(['wedding-a.jpg']);
     await client.context().close();
 
-    // The Links page names the link's project.
-    await page.getByRole('link', { name: 'Share links' }).click();
+    // The project's Gallery tab lists the link, and the Links page names its project.
+    await page.goto(`/projects/${projectA}/gallery`);
+    await expect(page.locator('.link-row', { hasText: 'Priya & Arjun, wedding' })).toBeVisible();
+    await page.goto('/links');
     await expect(page.locator('.link-row', { hasText: 'Priya & Arjun, wedding' })).toContainText(
       'Priya & Arjun, Wedding',
     );

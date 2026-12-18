@@ -26,7 +26,7 @@ export async function makeProject(page: Page, name: string): Promise<string> {
   expect(enquiry.status()).toBe(201);
   const { enquiry: made } = (await enquiry.json()) as { enquiry: { id: string } };
   const converted = await page.request.post(`/api/enquiries/${made.id}/convert`, {
-    data: { projectName: name },
+    data: { project: { name } },
   });
   expect(converted.status()).toBe(201);
   return ((await converted.json()) as { project: { id: string } }).project.id;
@@ -36,8 +36,15 @@ export async function makeProject(page: Page, name: string): Promise<string> {
 export async function upload(page: Page, files: string | string[], project: string) {
   await pickFiles(page, files);
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByLabel('Project')).toHaveValue(/.+/);
-  await expect(dialog.getByLabel('Project').locator('option:checked')).toHaveText(project);
+  await expect(dialog.getByRole('heading', { name: /^Upload/ })).toBeVisible();
+  // Photos are added inside a project: the dialog names it and lists no other project. (The
+  // project list is only a fallback, kept for a page with no project.)
+  if (await dialog.getByLabel('Project').count()) {
+    await expect(dialog.getByLabel('Project').locator('option:checked')).toHaveText(project);
+  } else {
+    await expect(dialog.locator('.upload-into')).toContainText(`Into ${project}`);
+    await expect(dialog.getByRole('combobox')).toHaveCount(0);
+  }
   await dialog.getByRole('button', { name: /^Upload \d+ photos?$/ }).click();
 }
 

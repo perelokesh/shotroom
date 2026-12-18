@@ -1,6 +1,7 @@
 import type { Db, ImageVersionKind } from '@shotroom/db';
 import type { DownloadQuality } from '@shotroom/shared';
-import { recordActivity } from './activity';
+import { istToday } from '@shotroom/shared';
+import { advanceDelivery, recordActivity } from './activity';
 
 /** A share link as the database holds it. */
 export interface ShareRow {
@@ -86,6 +87,8 @@ export interface ClientRow {
   id: string;
   name: string;
   email: string | null;
+  phone: string | null;
+  projects: { id: string; name: string }[];
   links: { id: string; name: string }[];
   likes: number;
   downloads: number;
@@ -139,7 +142,8 @@ export interface ShareRepo {
   /** The studio's links, newest first. */
   list(companyId: string): Promise<ShareRow[]>;
   /** Turns a link off. False when the studio has no such link, or it was already off. */
-  revoke(companyId: string, shareLinkId: string): Promise<boolean>;
+  /** Turns a live link off, and logs it naming `actorUserId`. False when there is none. */
+  revoke(companyId: string, shareLinkId: string, actorUserId?: string): Promise<boolean>;
   /**
    * Changes a link's project, when it ends and what clients may download. `expiresInDays` counts
    * from the database's clock; null means no end date; left out keeps the current one. A link that
@@ -320,6 +324,8 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
           actor: { userId },
           payload: { shareLinkId: link.id, name: link.name, photoCount: ordered.length },
         });
+        // A live link: the gallery is sent.
+        await advanceDelivery(tx, companyId, projectId, 'GALLERY_SENT', { userId });
         return { kind: 'created', row: toShareRow(link) };
       });
     },
@@ -334,12 +340,23 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
       return links.map(toShareRow);
     },
 
-    async revoke(companyId, shareLinkId) {
-      const result = await prisma.shareLink.updateMany({
-        where: { id: shareLinkId, companyId, revokedAt: null },
-        data: { revokedAt: new Date() },
+    async revoke(companyId, shareLinkId, actorUserId) {
+      return prisma.$transaction(async (tx) => {
+        const [link] = await tx.shareLink.updateManyAndReturn({
+          where: { id: shareLinkId, companyId, revokedAt: null },
+          data: { revokedAt: new Date() },
+          select: { id: true, name: true, projectId: true },
+        });
+        if (!link) return false;
+        await recordActivity(tx, {
+          kind: 'share.revoked',
+          companyId,
+          projectId: link.projectId,
+          actor: actorUserId ? { userId: actorUserId } : null,
+          payload: { shareLinkId: link.id, name: link.name },
+        });
+        return true;
       });
-      return result.count > 0;
     },
 
     async update({ companyId, shareLinkId, projectId, expiresInDays, downloads }) {
@@ -486,6 +503,10 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
             select: { client: { select: { name: true } } },
           })
         : null;
+      const open = !link.revokedAt && (!link.expiresAt || link.expiresAt > new Date());
+      if (open) {
+        await galleryLine(prisma, 'share.opened', link, visitorId ?? 'unknown');
+      }
       const profile = link.company.profile;
       return {
         name: link.name,
@@ -527,6 +548,11 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
           create: { shareLinkId, imageId, visitorId, companyId: entry.companyId },
           update: {},
         });
+        const link = await prisma.shareLink.findFirst({
+          where: { id: shareLinkId, companyId },
+          select: { id: true, name: true, projectId: true, companyId: true },
+        });
+        if (link) await galleryLine(prisma, 'photos.liked', link, 'all');
       } else {
         await prisma.shareLike.deleteMany({
           where: { shareLinkId, imageId, visitorId, companyId },
@@ -604,6 +630,11 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
       await prisma.downloadEvent.create({
         data: { companyId, shareLinkId, imageId, quality, visitorId },
       });
+      const link = await prisma.shareLink.findFirst({
+        where: { id: shareLinkId, companyId },
+        select: { id: true, name: true, projectId: true, companyId: true },
+      });
+      if (link) await galleryLine(prisma, 'download.requested', link, 'all');
     },
 
     async activity(companyId, shareLinkId) {
@@ -673,15 +704,21 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
 
     async clients(companyId) {
       const clients = await prisma.client.findMany({
-        where: { companyId },
+        where: { companyId, deletedAt: null },
         orderBy: { createdAt: 'desc' },
         take: 1000,
         select: {
           id: true,
           name: true,
           email: true,
+          phone: true,
           createdAt: true,
           visitors: { select: { visitorId: true } },
+          projects: {
+            where: { deletedAt: null },
+            orderBy: { createdAt: 'desc' },
+            select: { id: true, name: true },
+          },
         },
       });
       const visitorIds = clients.flatMap((client) => client.visitors.map((v) => v.visitorId));
@@ -706,6 +743,8 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
           id: client.id,
           name: client.name,
           email: client.email,
+          phone: client.phone,
+          projects: client.projects,
           links: [...links.values()],
           likes: myLikes.length,
           downloads: myDownloads.length,
@@ -714,4 +753,24 @@ export function createPrismaShareRepo(prisma: Db): ShareRepo {
       });
     },
   };
+}
+
+/**
+ * A line for what a client did in a gallery: one per link (and per browser, for opening) and IST
+ * day, counted, so a busy gallery does not flood the log. No person did it: the actor is empty.
+ */
+async function galleryLine(
+  prisma: Db,
+  kind: 'share.opened' | 'photos.liked' | 'download.requested',
+  link: { id: string; name: string; projectId: string; companyId: string },
+  who: string,
+): Promise<void> {
+  await recordActivity(prisma, {
+    kind,
+    companyId: link.companyId,
+    projectId: link.projectId,
+    actor: null,
+    payload: { shareLinkId: link.id, name: link.name },
+    groupKey: `${kind}:${link.id}:${who}:${istToday()}`,
+  });
 }

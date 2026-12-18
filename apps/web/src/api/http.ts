@@ -104,3 +104,20 @@ export async function call(
 export function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
+
+/**
+ * A save refused because the row changed since it was read (409 with `current`). The form keeps
+ * what was typed and says so with CONFLICT_MESSAGE; `current` is the row as it is now.
+ */
+export function versionConflictOf(failure: unknown): { current: unknown } | null {
+  if (!(failure instanceof RequestError) || failure.status !== 409) return null;
+  const answer = failure.answer;
+  return answer && typeof answer === 'object' && 'current' in answer
+    ? { current: (answer as { current: unknown }).current }
+    : null;
+}
+
+/** A fresh Idempotency-Key for one write the browser might send twice (Confirm deal, New project). */
+export function newIdempotencyKey(): string {
+  return crypto.randomUUID();
+}

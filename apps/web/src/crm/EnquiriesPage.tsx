@@ -1,22 +1,29 @@
 import {
+  ENQUIRY_SOURCES,
   ENQUIRY_STATUSES,
   createEnquiryRequestSchema,
+  formatRupees,
   manualEnquiryStatusSchema,
+  rupeesToPaise,
   type CreateEnquiryRequest,
   type Enquiry,
+  type EnquirySource,
   type EnquiryStatus,
+  type ManualEnquiryStatus,
 } from '@shotroom/shared';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
 import { SessionEndedError } from '../photos/api';
 import { Button, ButtonLink } from '../ui/Button';
+import { FormPanel } from '../ui/FormPanel';
+import { Sheet } from '../ui/Sheet';
 import { ChipToggle } from '../ui/ChipToggle';
 import { DataTable } from '../ui/DataTable';
 import { FormField, SelectField, TextAreaField } from '../ui/FormField';
 import { StatusDot } from '../ui/StatusDot';
-import { ConfirmDealForm } from './ConfirmDealForm';
-import { createEnquiry, listEnquiries, updateEnquiry } from './enquiriesApi';
+import { createEnquiry, listEnquiries, setEnquiryStatus, updateEnquiry } from './enquiriesApi';
 import {
+  ENQUIRY_SOURCE_LABELS,
   ENQUIRY_STATUS_LABELS,
   ENQUIRY_STATUS_TONES,
   errorText,
@@ -28,7 +35,7 @@ import {
 type Panel =
   | { kind: 'none' }
   | { kind: 'detail'; id: string }
-  | { kind: 'confirm'; id: string }
+  | { kind: 'edit'; id: string }
   | { kind: 'log' };
 
 const MANUAL_STATUSES = manualEnquiryStatusSchema.options;
@@ -43,7 +50,12 @@ export function EnquiriesPage({ onSessionEnded }: { onSessionEnded: () => void }
   const [items, setItems] = useState<Enquiry[] | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [panel, setPanel] = useState<Panel>({ kind: 'none' });
+  const [params, setParams] = useSearchParams();
+  // ?open=<id>, from Confirm deal's Cancel: that enquiry's details open once the list is here.
+  const openParam = params.get('open');
+  const [panel, setPanel] = useState<Panel>(
+    openParam ? { kind: 'detail', id: openParam } : { kind: 'none' },
+  );
   // Where focus was before the panel opened, to go back there when it closes.
   const opener = useRef<HTMLElement | null>(null);
 
@@ -95,9 +107,10 @@ export function EnquiriesPage({ onSessionEnded }: { onSessionEnded: () => void }
 
   const close = useCallback(() => {
     setPanel({ kind: 'none' });
+    if (openParam) setParams({}, { replace: true });
     opener.current?.focus();
     opener.current = null;
-  }, []);
+  }, [openParam, setParams]);
 
   // Escape closes the panel, wherever focus is on the page.
   useEffect(() => {
@@ -114,10 +127,12 @@ export function EnquiriesPage({ onSessionEnded }: { onSessionEnded: () => void }
   }
 
   const selected =
-    panel.kind === 'detail' || panel.kind === 'confirm'
+    panel.kind === 'detail' || panel.kind === 'edit'
       ? items?.find((item) => item.id === panel.id)
       : null;
-  const open_ = items?.filter((item) => item.status !== 'BOOKED' && item.status !== 'LOST').length;
+  const open_ = items?.filter(
+    (item) => item.status !== 'BOOKED' && item.status !== 'NOT_BOOKED',
+  ).length;
 
   return (
     <section className="crm" aria-labelledby="enquiries-heading">
@@ -150,6 +165,35 @@ export function EnquiriesPage({ onSessionEnded }: { onSessionEnded: () => void }
         ))}
       </div>
 
+      {panel.kind === 'log' && (
+        <Sheet onClose={close}>
+          <EnquiryForm
+            onCancel={close}
+            onSessionEnded={onSessionEnded}
+            onSaved={(enquiry) => {
+              if (status === null || status === enquiry.status) {
+                setItems((current) => [enquiry, ...(current ?? [])]);
+              }
+              setPanel({ kind: 'detail', id: enquiry.id });
+            }}
+          />
+        </Sheet>
+      )}
+      {panel.kind === 'edit' && selected && (
+        <Sheet onClose={close}>
+          <EnquiryForm
+            key={selected.id}
+            enquiry={selected}
+            onCancel={() => setPanel({ kind: 'detail', id: selected.id })}
+            onSessionEnded={onSessionEnded}
+            onSaved={(enquiry) => {
+              replace(enquiry);
+              setPanel({ kind: 'detail', id: enquiry.id });
+            }}
+          />
+        </Sheet>
+      )}
+
       <div className="crm-split">
         <div className="crm-wide">
           <div className="crm-card table-card">
@@ -177,12 +221,18 @@ export function EnquiriesPage({ onSessionEnded }: { onSessionEnded: () => void }
                 columns={[
                   { key: 'name', header: 'Name', cell: (item) => item.name },
                   { key: 'event', header: 'Event', cell: (item) => item.eventType ?? '–' },
+                  { key: 'date', header: 'Dates', cell: datesOf },
                   {
-                    key: 'date',
-                    header: 'Date',
-                    cell: (item) => (item.eventDate ? formatCalendarDay(item.eventDate) : '–'),
+                    key: 'quote',
+                    header: 'Quote',
+                    cell: (item) =>
+                      item.quoteAmountPaise === null ? '–' : formatRupees(item.quoteAmountPaise),
                   },
-                  { key: 'place', header: 'Place', cell: (item) => item.location ?? '–' },
+                  {
+                    key: 'follow',
+                    header: 'Call back',
+                    cell: (item) => (item.followUpAt ? formatCalendarDay(item.followUpAt) : '–'),
+                  },
                   {
                     key: 'status',
                     header: 'Status',
@@ -205,77 +255,101 @@ export function EnquiriesPage({ onSessionEnded }: { onSessionEnded: () => void }
           )}
         </div>
 
-        {panel.kind === 'log' && (
-          <LogEnquiryForm
-            onCancel={close}
-            onSessionEnded={onSessionEnded}
-            onCreated={(enquiry) => {
-              if (status === null || status === enquiry.status) {
-                setItems((current) => [enquiry, ...(current ?? [])]);
-              }
-              setPanel({ kind: 'detail', id: enquiry.id });
-            }}
-          />
-        )}
         {panel.kind === 'detail' && selected && (
-          <EnquiryDetail
-            key={selected.id}
-            enquiry={selected}
-            onClose={close}
-            onChanged={replace}
-            onConfirm={() => setPanel({ kind: 'confirm', id: selected.id })}
-            fail={fail}
-          />
-        )}
-        {panel.kind === 'confirm' && selected && (
-          <ConfirmDealForm
-            key={selected.id}
-            enquiry={selected}
-            onCancel={() => setPanel({ kind: 'detail', id: selected.id })}
-            onConfirmed={(projectId) => void navigate(`/projects/${projectId}`)}
-            onSessionEnded={onSessionEnded}
-          />
+          <Sheet onClose={close}>
+            <EnquiryDetail
+              key={selected.id}
+              enquiry={selected}
+              onClose={close}
+              onChanged={replace}
+              onEdit={() => setPanel({ kind: 'edit', id: selected.id })}
+              onConfirm={() => void navigate(`/enquiries/${selected.id}/confirm`)}
+              fail={fail}
+            />
+          </Sheet>
         )}
       </div>
     </section>
   );
 }
 
+/** The days they asked about: their words, else the first day, else a dash. */
+function datesOf(item: Enquiry): string {
+  return item.requestedDates ?? (item.eventDate ? formatCalendarDay(item.eventDate) : '–');
+}
+
 function EnquiryDetail({
   enquiry,
   onClose,
   onChanged,
+  onEdit,
   onConfirm,
   fail,
 }: {
   enquiry: Enquiry;
   onClose: () => void;
   onChanged: (enquiry: Enquiry) => void;
-  /** Opens the "Confirm deal" form in the panel's place. */
+  onEdit: () => void;
+  /** Opens the Confirm deal page. */
   onConfirm: () => void;
   fail: (failure: unknown, fallback: string, show: (message: string) => void) => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // "Not booked" asks why before it moves the enquiry.
+  const [asking, setAsking] = useState(false);
+  const [reason, setReason] = useState('');
+  const [followUpAt, setFollowUpAt] = useState(enquiry.followUpAt ?? '');
+  const [quote, setQuote] = useState(
+    enquiry.quoteAmountPaise === null ? '' : String(enquiry.quoteAmountPaise / 100),
+  );
   const booked = enquiry.status === 'BOOKED';
+  const quotePaise = quote.trim() === '' ? null : rupeesToPaise(quote);
+  const planChanged =
+    followUpAt !== (enquiry.followUpAt ?? '') || quotePaise !== enquiry.quoteAmountPaise;
 
   useEffect(() => heading.current?.focus(), []);
 
-  async function setStatus(status: Exclude<EnquiryStatus, 'BOOKED'>) {
+  async function setStatus(status: ManualEnquiryStatus, lostReason?: string) {
     setBusy(true);
     setError(null);
     try {
-      onChanged(await updateEnquiry(enquiry.id, { status }));
+      onChanged(
+        await setEnquiryStatus(enquiry.id, { version: enquiry.version, status, lostReason }),
+      );
+      setAsking(false);
     } catch (failure) {
+      // A stale version says to reload; what was typed (the reason) stays.
       fail(failure, 'The status could not be changed.', setError);
     } finally {
       setBusy(false);
     }
   }
 
+  async function savePlan() {
+    if (quote.trim() !== '' && quotePaise === null) {
+      return setError('Enter the quote in rupees, such as 250000.');
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      onChanged(
+        await updateEnquiry(enquiry.id, {
+          version: enquiry.version,
+          followUpAt: followUpAt || null,
+          quoteAmountPaise: quotePaise,
+        }),
+      );
+    } catch (failure) {
+      fail(failure, 'The enquiry could not be saved.', setError);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
-    <aside className="crm-card crm-side" aria-labelledby="enquiry-detail-heading">
+    <aside className="crm-card crm-side ui-sheet" aria-labelledby="enquiry-detail-heading">
       <div className="crm-panel-top">
         <StatusDot tone={ENQUIRY_STATUS_TONES[enquiry.status]}>
           {ENQUIRY_STATUS_LABELS[enquiry.status]}
@@ -289,10 +363,12 @@ function EnquiryDetail({
         {enquiry.name}
       </h2>
       <dl className="crm-facts">
+        <dt>Came from</dt>
+        <dd>{ENQUIRY_SOURCE_LABELS[enquiry.source]}</dd>
         <dt>Event</dt>
         <dd>{enquiry.eventType ?? '–'}</dd>
-        <dt>Date</dt>
-        <dd>{enquiry.eventDate ? formatCalendarDay(enquiry.eventDate) : '–'}</dd>
+        <dt>Dates</dt>
+        <dd>{datesOf(enquiry)}</dd>
         <dt>Place</dt>
         <dd>{enquiry.location ?? '–'}</dd>
         <dt>Email</dt>
@@ -305,13 +381,48 @@ function EnquiryDetail({
             <dd>{enquiry.message}</dd>
           </>
         )}
+        {enquiry.lostReason && (
+          <>
+            <dt>Not booked</dt>
+            <dd>{enquiry.lostReason}</dd>
+          </>
+        )}
       </dl>
       {!booked && (
+        <div className="crm-grid-2">
+          <FormField
+            label="Quote (₹)"
+            inputMode="decimal"
+            value={quote}
+            onChange={(event) => setQuote(event.target.value)}
+            disabled={busy}
+          />
+          <FormField
+            label="Call back on"
+            type="date"
+            value={followUpAt}
+            onChange={(event) => setFollowUpAt(event.target.value)}
+            disabled={busy}
+          />
+          {planChanged && (
+            <div className="full">
+              <Button variant="ghost" onClick={() => void savePlan()} disabled={busy}>
+                Save quote and call back
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+      {!booked && !asking && (
         <SelectField
           label="Status"
           value={enquiry.status}
           disabled={busy}
-          onChange={(event) => void setStatus(manualEnquiryStatusSchema.parse(event.target.value))}
+          onChange={(event) => {
+            const next = manualEnquiryStatusSchema.parse(event.target.value);
+            if (next === 'NOT_BOOKED') setAsking(true);
+            else void setStatus(next);
+          }}
           className="crm-status-field"
         >
           {MANUAL_STATUSES.map((value) => (
@@ -321,40 +432,70 @@ function EnquiryDetail({
           ))}
         </SelectField>
       )}
+      {asking && (
+        <form
+          className="crm-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (reason.trim()) void setStatus('NOT_BOOKED', reason);
+          }}
+        >
+          <FormField
+            label="Why was it not booked?"
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            maxLength={500}
+            placeholder="Went with another studio"
+            autoFocus
+            required
+          />
+          <div className="crm-actions">
+            <Button type="submit" disabled={busy || !reason.trim()}>
+              Mark not booked
+            </Button>
+            <Button variant="ghost" onClick={() => setAsking(false)} disabled={busy}>
+              Back
+            </Button>
+          </div>
+        </form>
+      )}
       {error && (
         <p role="alert" className="crm-error">
           {error}
         </p>
       )}
       <div className="crm-actions" style={{ marginTop: 'var(--space-5)' }}>
-        {booked && enquiry.projectId ? (
-          <ButtonLink to={`/projects/${enquiry.projectId}`}>Open project</ButtonLink>
+        {booked && enquiry.convertedProjectId ? (
+          <ButtonLink to={`/projects/${enquiry.convertedProjectId}`}>Open project</ButtonLink>
         ) : (
-          <>
-            <Button onClick={onConfirm} disabled={busy}>
-              Confirm deal
-            </Button>
-            {enquiry.status !== 'LOST' && (
-              <Button variant="ghost" onClick={() => void setStatus('LOST')} disabled={busy}>
-                Not booked
+          !asking && (
+            <>
+              <Button onClick={onConfirm} disabled={busy}>
+                Confirm deal
               </Button>
-            )}
-          </>
+              <Button variant="ghost" onClick={onEdit} disabled={busy}>
+                Edit details
+              </Button>
+            </>
+          )
         )}
       </div>
     </aside>
   );
 }
 
-const EMPTY: Required<{ [K in keyof CreateEnquiryRequest]: string }> = {
+const EMPTY = {
   name: '',
   email: '',
   phone: '',
+  source: 'MANUAL' as EnquirySource,
   eventType: '',
+  requestedDates: '',
   eventDate: '',
   location: '',
   message: '',
-  status: 'NEW',
+  quote: '',
+  followUpAt: '',
 };
 
 const ENQUIRY_FIELD_ERRORS = {
@@ -362,21 +503,42 @@ const ENQUIRY_FIELD_ERRORS = {
   email: 'Enter an email address such as name@example.com, or leave it empty.',
   phone: 'Use up to 40 characters for the phone number.',
   eventType: 'Use up to 60 characters for the event.',
+  requestedDates: 'Use up to 200 characters for the dates.',
   eventDate: 'Pick a date, or leave it empty.',
   location: 'Use up to 200 characters for the place.',
   message: 'Use up to 5,000 characters.',
+  quoteAmountPaise: 'Enter the quote in rupees, such as 250000, or leave it empty.',
+  followUpAt: 'Pick a day, or leave it empty.',
 };
 
-function LogEnquiryForm({
+/** The values of an enquiry, as its form shows them. */
+const valuesOf = (enquiry: Enquiry): typeof EMPTY => ({
+  name: enquiry.name,
+  email: enquiry.email ?? '',
+  phone: enquiry.phone ?? '',
+  source: enquiry.source,
+  eventType: enquiry.eventType ?? '',
+  requestedDates: enquiry.requestedDates ?? '',
+  eventDate: enquiry.eventDate ?? '',
+  location: enquiry.location ?? '',
+  message: enquiry.message ?? '',
+  quote: enquiry.quoteAmountPaise === null ? '' : String(enquiry.quoteAmountPaise / 100),
+  followUpAt: enquiry.followUpAt ?? '',
+});
+
+/** Logs a new enquiry, or (with `enquiry`) corrects one, with the version it read. */
+function EnquiryForm({
+  enquiry,
   onCancel,
-  onCreated,
+  onSaved,
   onSessionEnded,
 }: {
+  enquiry?: Enquiry;
   onCancel: () => void;
-  onCreated: (enquiry: Enquiry) => void;
+  onSaved: (enquiry: Enquiry) => void;
   onSessionEnded: () => void;
 }) {
-  const [values, setValues] = useState(EMPTY);
+  const [values, setValues] = useState(() => (enquiry ? valuesOf(enquiry) : EMPTY));
   const [errors, setErrors] = useState<Partial<Record<keyof typeof ENQUIRY_FIELD_ERRORS, string>>>(
     {},
   );
@@ -391,10 +553,12 @@ function LogEnquiryForm({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    const { quote, ...rest } = values;
     const input: CreateEnquiryRequest = {
-      ...values,
+      ...rest,
       eventDate: values.eventDate || null,
-      status: undefined,
+      followUpAt: values.followUpAt || null,
+      quoteAmountPaise: quote.trim() === '' ? null : (rupeesToPaise(quote) ?? Number.NaN),
     };
     const checked = createEnquiryRequestSchema.safeParse(input);
     if (!checked.success) {
@@ -406,26 +570,32 @@ function LogEnquiryForm({
     setBusy(true);
     setError(null);
     try {
-      onCreated(await createEnquiry(input));
+      onSaved(
+        enquiry
+          ? await updateEnquiry(enquiry.id, { ...input, version: enquiry.version })
+          : await createEnquiry(input),
+      );
     } catch (failure) {
       if (failure instanceof SessionEndedError) return onSessionEnded();
+      // What was typed stays; a stale version says to reload.
       setError(errorText(failure, 'The enquiry could not be saved.'));
       setBusy(false);
     }
   }
 
   return (
-    <form
-      ref={first}
-      className="crm-card crm-side crm-form"
-      aria-labelledby="log-enquiry-heading"
-      noValidate
+    <FormPanel
+      formRef={first}
+      headingId="log-enquiry-heading"
+      title={enquiry ? `Edit ${enquiry.name}` : 'Log an enquiry'}
       onSubmit={(event) => void submit(event)}
+      onCancel={onCancel}
+      submitLabel="Save enquiry"
+      busy={busy}
+      error={error}
     >
-      <h2 id="log-enquiry-heading" className="crm-form-title">
-        Log an enquiry
-      </h2>
       <FormField
+        className="full"
         label="Name"
         value={values.name}
         onChange={set('name')}
@@ -449,19 +619,34 @@ function LogEnquiryForm({
         error={errors.phone}
         autoComplete="off"
       />
+      <SelectField label="Came from" value={values.source} onChange={set('source')}>
+        {ENQUIRY_SOURCES.map((value) => (
+          <option key={value} value={value}>
+            {ENQUIRY_SOURCE_LABELS[value]}
+          </option>
+        ))}
+      </SelectField>
       <FormField
         label="Event"
         value={values.eventType}
         onChange={set('eventType')}
         error={errors.eventType}
-        placeholder="Wedding, 3 days"
+        placeholder="Wedding"
       />
       <FormField
-        label="Date"
+        label="Dates they asked about"
+        value={values.requestedDates}
+        onChange={set('requestedDates')}
+        error={errors.requestedDates}
+        placeholder="12 to 14 Feb 2027"
+      />
+      <FormField
+        label="First day"
         type="date"
         value={values.eventDate}
         onChange={set('eventDate')}
         error={errors.eventDate}
+        hint="When it is known. Confirm deal starts the first event on it."
       />
       <FormField
         label="Place"
@@ -470,24 +655,27 @@ function LogEnquiryForm({
         error={errors.location}
       />
       <TextAreaField
+        className="full"
         label="What they asked for"
         value={values.message}
         onChange={set('message')}
         error={errors.message}
       />
-      {error && (
-        <p role="alert" className="crm-error">
-          {error}
-        </p>
-      )}
-      <div className="crm-actions" style={{ justifyContent: 'flex-end' }}>
-        <Button variant="ghost" onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button type="submit" disabled={busy}>
-          {busy ? 'Saving…' : 'Save enquiry'}
-        </Button>
-      </div>
-    </form>
+      <FormField
+        label="Quote (₹)"
+        inputMode="decimal"
+        value={values.quote}
+        onChange={set('quote')}
+        error={errors.quoteAmountPaise}
+      />
+      <FormField
+        label="Call back on"
+        type="date"
+        value={values.followUpAt}
+        onChange={set('followUpAt')}
+        error={errors.followUpAt}
+        hint="Home lists it on the day."
+      />
+    </FormPanel>
   );
 }

@@ -1,11 +1,13 @@
 import {
   createPhotographerRequestSchema,
+  photographerClashesResponseSchema,
   photographerEventsResponseSchema,
   photographerResponseSchema,
   teamListResponseSchema,
   updatePhotographerRequestSchema,
   type CreatePhotographerRequest,
   type Photographer,
+  type PhotographerClashesResponse,
   type PhotographerEvent,
   type TeamListResponse,
   type UpdatePhotographerRequest,
@@ -80,4 +82,30 @@ export async function listPhotographerEvents(
     { signal, fetchApi, fallback: "Could not load this person's events." },
   );
   return answer.events;
+}
+
+/** Each pair of their scheduled events from today on that share a day. */
+export async function listPhotographerClashes(
+  id: string,
+  signal?: AbortSignal,
+  fetchApi?: typeof fetch,
+): Promise<PhotographerClashesResponse['clashes']> {
+  const answer = await requestJson(
+    photographerClashesResponseSchema,
+    `/team/${encodeURIComponent(id)}/clashes`,
+    { signal, fetchApi, fallback: "Could not load this person's clashes." },
+  );
+  return answer.clashes;
+}
+
+/** Everyone on the team, all pages, by name. */
+export async function listWholeTeam(signal?: AbortSignal): Promise<Photographer[]> {
+  const people: Photographer[] = [];
+  let cursor: string | null = null;
+  do {
+    const page = await listTeam({ cursor, signal });
+    people.push(...page.items);
+    cursor = page.nextCursor;
+  } while (cursor);
+  return people.sort((a, b) => a.name.localeCompare(b.name));
 }

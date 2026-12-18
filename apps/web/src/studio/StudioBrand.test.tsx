@@ -61,13 +61,33 @@ describe('the admin shell', () => {
     expect(sidebar.querySelector('.sidenav-brand')?.textContent).toBe('Rao Studio');
   });
 
-  it('offers studio settings to the owner only', async () => {
-    renderApp(me('OWNER'));
-    expect(await screen.findByRole('link', { name: 'Studio settings' })).toBeTruthy();
-    cleanup();
+  it('shows everyone the same six places, Settings included (read-only for members)', async () => {
+    for (const role of ['OWNER', 'MEMBER'] as const) {
+      renderApp(me(role));
+      const side = await screen.findByRole('navigation', { name: 'Studio' });
+      expect(
+        within(side)
+          .getAllByRole('link')
+          .map((link) => link.textContent),
+      ).toEqual(['Home', 'Enquiries', 'Projects', 'Clients', 'Team', 'Settings']);
+      cleanup();
+    }
+  });
+
+  it('gives the phone a bottom bar of Home, Enquiries, Projects, Team and More', async () => {
     renderApp(me('MEMBER'));
-    await screen.findByRole('link', { name: 'Team' });
-    expect(screen.queryByRole('link', { name: 'Studio settings' })).toBeNull();
+    const bar = await screen.findByRole('navigation', { name: 'Studio places' });
+    expect(
+      within(bar)
+        .getAllByRole('link')
+        .map((link) => link.textContent),
+    ).toEqual(['Home', 'Enquiries', 'Projects', 'Team']);
+    const more = within(bar).getByRole('button', { name: 'More' });
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+    more.click();
+    await waitFor(() => expect(within(bar).getByRole('link', { name: 'Clients' })).toBeTruthy());
+    expect(within(bar).getByRole('link', { name: 'Settings' })).toBeTruthy();
+    expect(within(bar).getByRole('button', { name: 'Sign out' })).toBeTruthy();
   });
 });
 

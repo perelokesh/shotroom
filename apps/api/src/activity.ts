@@ -4,6 +4,7 @@
 import type { Db, Prisma } from '@shotroom/db';
 import {
   ACTIVITY_PAGE_SIZE,
+  addCalendarDays,
   activityItemSchema,
   activityPayloadSchemas,
   activityQuerySchema,
@@ -14,9 +15,18 @@ import {
 } from '@shotroom/shared';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { MemberGuard } from './accounts';
-import { NEWEST_FIRST, afterCursor, readCursor, sendPage, toPage, type Page } from './crm-common';
+import {
+  NEWEST_FIRST,
+  afterCursor,
+  istDayStart,
+  readCursor,
+  sendPage,
+  toPage,
+  type Page,
+} from './crm-common';
 import { fail } from './http';
 import type { PageCursor } from './images';
+import { systemAdvance } from './state/delivery';
 
 /** A transaction of the app's client: what `prisma.$transaction(async (tx) => ...)` hands over. */
 export type Tx = Parameters<Parameters<Db['$transaction']>[0]>[0];
@@ -69,6 +79,37 @@ export async function recordActivity<K extends ActivityKind>(
   });
 }
 
+/**
+ * The system's own delivery moves (photos in, gallery sent): forward only, never back, and logged
+ * naming who caused them (the uploader, the link's maker), if anyone. In the transaction of the
+ * change that caused it.
+ */
+export async function advanceDelivery(
+  tx: Pick<Tx, 'project' | 'activityEvent'>,
+  companyId: string,
+  projectId: string,
+  to: 'PHOTOS_IN' | 'GALLERY_SENT',
+  actor: { userId: string } | null = null,
+): Promise<void> {
+  const before = await tx.project.findFirst({
+    where: { id: projectId, companyId, deletedAt: null, deliveryStatus: systemAdvance(to) },
+    select: { deliveryStatus: true },
+  });
+  if (!before) return;
+  const moved = await tx.project.updateMany({
+    where: { id: projectId, companyId, deliveryStatus: before.deliveryStatus },
+    data: { deliveryStatus: to, version: { increment: 1 } },
+  });
+  if (moved.count === 0) return;
+  await recordActivity(tx, {
+    kind: 'delivery.changed',
+    companyId,
+    projectId,
+    actor,
+    payload: { from: before.deliveryStatus, to, reason: null },
+  });
+}
+
 /** The line that one upload batch into one project counts up. */
 export function uploadBatchKey(batchId: string, projectId: string): string {
   return `upload:${batchId}:${projectId}`;
@@ -79,6 +120,9 @@ export interface ActivityRepo {
     companyId: string;
     projectId: string | null;
     kind: ActivityKind | null;
+    /** IST days, both counted. */
+    from?: string | null;
+    to?: string | null;
     after: PageCursor | null;
     limit: number;
   }): Promise<Page<ActivityItem>>;
@@ -120,13 +164,15 @@ export function toActivityItem(row: ActivityRow): ActivityItem | null {
 
 export function createPrismaActivityRepo(prisma: Db): ActivityRepo {
   return {
-    async list({ companyId, projectId, kind, after, limit }) {
+    async list({ companyId, projectId, kind, from, to, after, limit }) {
       const rows = await prisma.activityEvent.findMany({
         where: {
           AND: [
             { companyId },
             projectId ? { projectId } : {},
             kind ? { kind } : {},
+            from ? { createdAt: { gte: istDayStart(from) } } : {},
+            to ? { createdAt: { lt: istDayStart(addCalendarDays(to, 1)) } } : {},
             afterCursor(after),
           ],
         },
@@ -161,7 +207,9 @@ export function registerActivityRoutes(
             ? `Choose one of: ${activityItemSchema.options.map((option) => option.shape.kind.value).join(', ')}.`
             : field === 'projectId'
               ? 'That project does not exist.'
-              : 'That page does not exist. Reload the page.',
+              : field === 'from' || field === 'to'
+                ? 'Send from and to as dates such as 2027-02-14, from first.'
+                : 'That page does not exist. Reload the page.',
         );
       }
       const after = readCursor(query.data.cursor, reply);
@@ -172,6 +220,8 @@ export function registerActivityRoutes(
           companyId: member.companyId,
           projectId: query.data.projectId ?? null,
           kind: query.data.kind ?? null,
+          from: query.data.from ?? null,
+          to: query.data.to ?? null,
           after,
           limit: ACTIVITY_PAGE_SIZE,
         }),

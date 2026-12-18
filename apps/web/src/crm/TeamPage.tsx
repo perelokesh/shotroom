@@ -6,28 +6,32 @@ import {
   type PhotographerEvent,
   type PhotographerProfession,
 } from '@shotroom/shared';
-import { useCallback, useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
-import { Link } from 'react-router';
-import { RequestError } from '../api/http';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { Link, useNavigate, useParams } from 'react-router';
+import { RequestError, versionConflictOf } from '../api/http';
 import { SessionEndedError } from '../photos/api';
 import { Button } from '../ui/Button';
-import { Chip, ChipToggle } from '../ui/ChipToggle';
+import { ChipToggle } from '../ui/ChipToggle';
 import { DataTable } from '../ui/DataTable';
 import { FormField } from '../ui/FormField';
 import { StatusDot } from '../ui/StatusDot';
-import { Switch } from '../ui/Switch';
+import { FormPanel } from '../ui/FormPanel';
+import { Sheet } from '../ui/Sheet';
 import {
+  EVENT_ROLE_LABELS,
   PROFESSION_LABELS,
   errorText,
   fieldErrors,
   focusFirstInvalid,
   formatCalendarDay,
-  formatEventDays,
+  formatEventRange,
 } from './format';
 import {
   createPhotographer,
+  listPhotographerClashes,
   listPhotographerEvents,
   listTeam,
+  listWholeTeam,
   updatePhotographer,
 } from './teamApi';
 
@@ -47,44 +51,49 @@ const professionsText = (person: Photographer) =>
 const OWNER_ONLY = 'Only the studio owner can change the team.';
 
 /**
- * The photographers and videographers the studio can put on an event. Opening someone shows their
- * coming events, and where they are on two at once.
+ * The photographers and videographers the studio can put on an event. A row opens the person's page
+ * (their events, clashes and Deactivate). Only the owner adds people or changes them.
  */
-export function TeamPage({ onSessionEnded }: { onSessionEnded: () => void }) {
+export function TeamPage({
+  onSessionEnded,
+  isOwner,
+}: {
+  onSessionEnded: () => void;
+  isOwner: boolean;
+}) {
+  const navigate = useNavigate();
   const [people, setPeople] = useState<Photographer[] | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  // The person open in the side panel; null shows the "Add a person" form there.
-  const [openId, setOpenId] = useState<string | null>(null);
-  const nameInput = useRef<HTMLFormElement>(null);
+  const [adding, setAdding] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
 
   const close = useCallback(() => {
-    setOpenId(null);
+    setAdding(false);
     opener.current?.focus();
     opener.current = null;
   }, []);
 
-  // Escape closes the person's panel, wherever focus is on the page.
+  // Escape closes the Add a person sheet, wherever focus is on the page.
   useEffect(() => {
-    if (!openId) return;
+    if (!adding) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented) close();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [openId, close]);
+  }, [adding, close]);
 
-  function openPerson(person: Photographer) {
-    if (!openId) opener.current = document.activeElement as HTMLElement | null;
-    setOpenId(person.id);
+  /** The sentence for a failed save, shown in the form. */
+  function failed(failure: unknown, fallback: string): string {
+    if (failure instanceof SessionEndedError) onSessionEnded();
+    if (failure instanceof RequestError && failure.status === 403) return OWNER_ONLY;
+    return errorText(failure, fallback);
   }
 
   function show(failure: unknown, fallback: string) {
     if (failure instanceof SessionEndedError) return onSessionEnded();
-    if (failure instanceof RequestError && failure.status === 403) return setError(OWNER_ONLY);
-    setError(errorText(failure, fallback));
+    setError(failed(failure, fallback));
   }
 
   useEffect(() => {
@@ -113,23 +122,7 @@ export function TeamPage({ onSessionEnded }: { onSessionEnded: () => void }) {
     }
   }
 
-  async function setActive(person: Photographer, active: boolean) {
-    setBusyId(person.id);
-    setError(null);
-    try {
-      const changed = await updatePhotographer(person.id, { active });
-      setPeople((current) =>
-        (current ?? []).map((item) => (item.id === changed.id ? changed : item)),
-      );
-    } catch (failure) {
-      show(failure, `${person.name} could not be changed.`);
-    } finally {
-      setBusyId(null);
-    }
-  }
-
   const active = people?.filter((person) => person.active).length;
-  const open = openId ? people?.find((person) => person.id === openId) : undefined;
 
   return (
     <section className="crm" aria-labelledby="team-heading">
@@ -141,21 +134,33 @@ export function TeamPage({ onSessionEnded }: { onSessionEnded: () => void }) {
             {active !== undefined && ` ${active} active.`}
           </p>
         </div>
-        <Button
-          onClick={() => {
-            setOpenId(null);
-            // After the form is back in the panel.
-            setTimeout(() => nameInput.current?.querySelector('input')?.focus());
-          }}
-        >
-          Add person
-        </Button>
+        {isOwner && (
+          <Button
+            onClick={() => {
+              opener.current = document.activeElement as HTMLElement | null;
+              setAdding(true);
+            }}
+          >
+            Add person
+          </Button>
+        )}
       </header>
 
+      {!isOwner && <p className="crm-note crm-owner-note">{OWNER_ONLY}</p>}
       {error && (
         <p role="alert" className="crm-error" style={{ marginBottom: 'var(--space-4)' }}>
           {error}
         </p>
+      )}
+
+      {adding && (
+        <Sheet onClose={close}>
+          <PersonForm
+            onClose={close}
+            onSaved={(person) => setPeople((current) => [person, ...(current ?? [])])}
+            onFailure={failed}
+          />
+        </Sheet>
       )}
 
       <div className="crm-split">
@@ -163,16 +168,17 @@ export function TeamPage({ onSessionEnded }: { onSessionEnded: () => void }) {
           <div className="crm-card table-card">
             {people === null && !error && <p className="crm-empty">Loading your team…</p>}
             {people?.length === 0 && (
-              <p className="crm-empty">No one yet. Add the first person with the form.</p>
+              <p className="crm-empty">
+                {isOwner ? 'No one yet. Add the first person.' : 'No one on the team yet.'}
+              </p>
             )}
             {people && people.length > 0 && (
               <DataTable
                 caption="Team"
                 rows={people}
                 rowKey={(person) => person.id}
-                selectedKey={openId}
-                rowLabel={(person) => `${person.name}, show events`}
-                onRowActivate={openPerson}
+                rowLabel={(person) => `Open ${person.name}`}
+                onRowActivate={(person) => void navigate(`/team/${person.id}`)}
                 columns={[
                   { key: 'name', header: 'Name', cell: (person) => person.name },
                   { key: 'role', header: 'Role', cell: professionsText },
@@ -189,6 +195,7 @@ export function TeamPage({ onSessionEnded }: { onSessionEnded: () => void }) {
                   {
                     key: 'email',
                     header: 'Email',
+                    phone: false,
                     cell: (person) => person.email ?? <span className="crm-k">–</span>,
                   },
                   {
@@ -201,18 +208,6 @@ export function TeamPage({ onSessionEnded }: { onSessionEnded: () => void }) {
                         <StatusDot tone="muted">Deactivated</StatusDot>
                       ),
                   },
-                  {
-                    key: 'active',
-                    header: 'Can be booked',
-                    cell: (person) => (
-                      <Switch
-                        checked={person.active}
-                        label={`${person.name} can be booked`}
-                        disabled={busyId === person.id}
-                        onChange={(on) => void setActive(person, on)}
-                      />
-                    ),
-                  },
                 ]}
               />
             )}
@@ -224,179 +219,50 @@ export function TeamPage({ onSessionEnded }: { onSessionEnded: () => void }) {
               </Button>
             </div>
           )}
-          <p className="crm-note">
-            Turning someone off keeps them on past events, but they can no longer be added to new
-            ones.
-          </p>
         </div>
-
-        {open ? (
-          <PersonPanel
-            key={open.id}
-            person={open}
-            busy={busyId === open.id}
-            onClose={close}
-            onSetActive={(on) => void setActive(open, on)}
-            onSessionEnded={onSessionEnded}
-          />
-        ) : (
-          <AddPersonForm
-            formRef={nameInput}
-            onAdded={(person) => setPeople((current) => [person, ...(current ?? [])])}
-            onFailure={show}
-          />
-        )}
       </div>
     </section>
   );
 }
 
-/** Someone on the team: what they do, how to reach them, and their coming events with any clash. */
-function PersonPanel({
-  person,
-  busy,
-  onClose,
-  onSetActive,
-  onSessionEnded,
-}: {
-  person: Photographer;
-  busy: boolean;
-  onClose: () => void;
-  onSetActive: (active: boolean) => void;
-  onSessionEnded: () => void;
-}) {
-  const heading = useRef<HTMLHeadingElement>(null);
-  const [events, setEvents] = useState<PhotographerEvent[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => heading.current?.focus(), []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    listPhotographerEvents(person.id, controller.signal)
-      .then(setEvents)
-      .catch((failure: unknown) => {
-        if (controller.signal.aborted) return;
-        if (failure instanceof SessionEndedError) return onSessionEnded();
-        setError(errorText(failure, "Could not load this person's events."));
-      });
-    return () => controller.abort();
-  }, [person.id, onSessionEnded]);
-
-  const clashing = events?.filter((event) => event.clashesWith.length > 0).length ?? 0;
-
-  return (
-    <aside className="crm-card crm-side" aria-labelledby="person-heading">
-      <div className="crm-panel-top">
-        {person.active ? (
-          <StatusDot tone="booked">Active</StatusDot>
-        ) : (
-          <StatusDot tone="muted">Deactivated</StatusDot>
-        )}
-        <button type="button" className="crm-close" onClick={onClose}>
-          Close <span className="visually-hidden">{person.name}</span>
-          <span aria-hidden="true">(Esc)</span>
-        </button>
-      </div>
-      <h2 id="person-heading" ref={heading} tabIndex={-1}>
-        {person.name}
-      </h2>
-      {person.professions.length > 0 && (
-        <ul
-          className="crm-chips"
-          aria-label="What they do"
-          style={{ marginBottom: 'var(--space-3)' }}
-        >
-          {person.professions.map((value) => (
-            <li key={value}>
-              <Chip>{PROFESSION_LABELS[value]}</Chip>
-            </li>
-          ))}
-        </ul>
-      )}
-      <dl className="crm-facts">
-        <dt>Phone</dt>
-        <dd>{person.phone ?? '–'}</dd>
-        <dt>Email</dt>
-        <dd>{person.email ?? '–'}</dd>
-      </dl>
-
-      <h3 className="crm-subhead">Coming events</h3>
-      {error && (
-        <p role="alert" className="crm-error">
-          {error}
-        </p>
-      )}
-      {events === null && !error && <p className="crm-k">Loading their events…</p>}
-      {events?.length === 0 && <p className="crm-k">Not on any event from today on.</p>}
-      {events && events.length > 0 && (
-        <>
-          <p className="crm-k">
-            {clashing === 0
-              ? `${events.length} coming, no clashes.`
-              : `${events.length} coming. ${clashing} share a day with another of their events.`}
-          </p>
-          <ul className="crm-person-events">
-            {events.map((event) => (
-              <li key={event.id} className={event.clashesWith.length > 0 ? 'clash' : undefined}>
-                <Link className="text-link" to={`/projects/${event.project.id}/events/${event.id}`}>
-                  {event.name}
-                </Link>
-                <span className="crm-k">
-                  {event.project.name} ·{' '}
-                  {event.date ? formatEventDays(event.date, event.days) : 'No date yet'}
-                  {event.role ? ` · ${event.role}` : ''}
-                </span>
-                {event.clashesWith.length > 0 && (
-                  <StatusDot tone="alert">
-                    Clashes with{' '}
-                    {event.clashesWith
-                      .map((other) => `${other.name} (${other.projectName})`)
-                      .join(', ')}
-                  </StatusDot>
-                )}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-
-      <div className="crm-actions" style={{ marginTop: 'var(--space-5)' }}>
-        <Button variant="ghost" disabled={busy} onClick={() => onSetActive(!person.active)}>
-          {person.active ? 'Deactivate' : 'Put back on the team'}
-        </Button>
-      </div>
-      <p className="crm-note">
-        {person.active
-          ? `Deactivating keeps ${person.name} on past and booked events, but they can no longer be added to new ones.`
-          : `Added ${formatCalendarDay(person.createdAt.slice(0, 10))}. Put them back to book them again.`}
-      </p>
-    </aside>
-  );
-}
-
 const EMPTY = { name: '', phone: '', email: '' };
 
-function AddPersonForm({
-  formRef,
-  onAdded,
+/**
+ * Adds a person to the team, or (with `person`) corrects their name, phone, email and what they
+ * do, with the version read. After an add the form clears for the next person.
+ */
+function PersonForm({
+  person,
+  onClose,
+  onSaved,
   onFailure,
 }: {
-  formRef: RefObject<HTMLFormElement | null>;
-  onAdded: (person: Photographer) => void;
-  onFailure: (failure: unknown, fallback: string) => void;
+  person?: Photographer;
+  onClose: () => void;
+  onSaved: (person: Photographer) => void;
+  /** Says what went wrong; for an edit, a stale version shows the person as they are now. */
+  onFailure: (failure: unknown, fallback: string) => string;
 }) {
-  const [values, setValues] = useState(EMPTY);
-  const [professions, setProfessions] = useState<readonly PhotographerProfession[]>([]);
+  const [values, setValues] = useState(() =>
+    person ? { name: person.name, phone: person.phone ?? '', email: person.email ?? '' } : EMPTY,
+  );
+  const [professions, setProfessions] = useState<readonly PhotographerProfession[]>(
+    person?.professions ?? [],
+  );
   const [errors, setErrors] = useState<Partial<Record<keyof typeof TEAM_FIELD_ERRORS, string>>>({});
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+
+  useEffect(() => formRef.current?.querySelector('input')?.focus(), []);
 
   const set = (field: keyof typeof EMPTY) => (event: { target: { value: string } }) =>
     setValues((current) => ({ ...current, [field]: event.target.value }));
 
-  async function submit(event: FormEvent) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const form = event.currentTarget;
     // In the order the chips show them.
     const input: CreatePhotographerRequest = {
       ...values,
@@ -405,37 +271,52 @@ function AddPersonForm({
     const checked = createPhotographerRequestSchema.safeParse(input);
     if (!checked.success) {
       setErrors(fieldErrors(checked.error.issues, TEAM_FIELD_ERRORS));
-      focusFirstInvalid(event.currentTarget as HTMLFormElement);
+      focusFirstInvalid(form);
       setSaved(null);
       return;
     }
     setErrors({});
+    setError(null);
     setBusy(true);
     try {
-      const person = await createPhotographer(input);
-      onAdded(person);
+      if (person) {
+        onSaved(await updatePhotographer(person.id, { ...input, version: person.version }));
+        return;
+      }
+      const made = await createPhotographer(input);
+      onSaved(made);
       setValues(EMPTY);
       setProfessions([]);
-      setSaved(`${person.name} is on the team.`);
+      setSaved(`${made.name} is on the team. Add the next person, or close.`);
+      form.querySelector('input')?.focus();
     } catch (failure) {
-      onFailure(failure, 'The person could not be saved.');
+      setSaved(null);
+      setError(
+        onFailure(
+          failure,
+          person ? `${person.name} could not be saved.` : 'The person could not be saved.',
+        ),
+      );
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <form
-      ref={formRef}
-      className="crm-card crm-side crm-form"
-      aria-labelledby="add-person-heading"
-      noValidate
+    <FormPanel
+      formRef={formRef}
+      headingId="person-form-heading"
+      title={person ? `Edit ${person.name}` : 'Add a person'}
       onSubmit={(event) => void submit(event)}
+      onCancel={onClose}
+      submitLabel={person ? 'Save changes' : 'Save person'}
+      busy={busy}
+      error={error}
+      status={saved}
+      footerNote="They do not see client details beyond their own event. Notifications to the team come in a later update."
     >
-      <h2 id="add-person-heading" className="crm-form-title">
-        Add a person
-      </h2>
       <FormField
+        className="full"
         label="Full name"
         value={values.name}
         onChange={set('name')}
@@ -462,7 +343,7 @@ function AddPersonForm({
         placeholder="name@studio.com"
         autoComplete="off"
       />
-      <fieldset className="crm-fieldset" aria-describedby="professions-hint">
+      <fieldset className="crm-fieldset full" aria-describedby="professions-hint">
         <legend>What they do</legend>
         <div className="crm-chips">
           {PHOTOGRAPHER_PROFESSIONS.map((value) => (
@@ -484,31 +365,233 @@ function AddPersonForm({
         </p>
         {errors.professions && <p className="ui-field-error">{errors.professions}</p>}
       </fieldset>
-      <p className="crm-note">
-        They do not see client details beyond their own event. Notifications to the team come in a
-        later update.
+    </FormPanel>
+  );
+}
+
+/**
+ * One person on the team, as a page of its own (/team/:id): what they do, their coming events, and
+ * each pair of those that share a day.
+ */
+export function TeamPersonPage({
+  onSessionEnded,
+  isOwner,
+}: {
+  onSessionEnded: () => void;
+  isOwner: boolean;
+}) {
+  const { personId = '' } = useParams();
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    if (!editing) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) setEditing(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [editing]);
+
+  /** The sentence for a failed edit. A stale version shows the person as they are now. */
+  function editFailed(failure: unknown, fallback: string): string {
+    if (failure instanceof SessionEndedError) onSessionEnded();
+    if (failure instanceof RequestError && failure.status === 403) return OWNER_ONLY;
+    const latest = (versionConflictOf(failure)?.current as { photographer?: Photographer } | null)
+      ?.photographer;
+    if (latest) setPerson(latest);
+    return errorText(failure, fallback);
+  }
+  const [person, setPerson] = useState<Photographer | null | undefined>(undefined);
+  const [events, setEvents] = useState<PhotographerEvent[] | null>(null);
+  const [clashes, setClashes] = useState<Awaited<
+    ReturnType<typeof listPhotographerClashes>
+  > | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    Promise.all([
+      listWholeTeam(controller.signal),
+      listPhotographerEvents(personId, controller.signal),
+      listPhotographerClashes(personId, controller.signal),
+    ])
+      .then(([people, theirEvents, theirClashes]) => {
+        setPerson(people.find((item) => item.id === personId) ?? null);
+        setEvents(theirEvents);
+        setClashes(theirClashes);
+      })
+      .catch((failure: unknown) => {
+        if (controller.signal.aborted) return;
+        if (failure instanceof SessionEndedError) return onSessionEnded();
+        if (failure instanceof RequestError && failure.status === 404) return setPerson(null);
+        setError(errorText(failure, 'Could not load this person.'));
+      });
+    return () => controller.abort();
+  }, [personId, onSessionEnded]);
+
+  async function setActive(current: Photographer, active: boolean) {
+    setBusy(true);
+    setActionError(null);
+    try {
+      setPerson(await updatePhotographer(current.id, { version: current.version, active }));
+    } catch (failure) {
+      if (failure instanceof SessionEndedError) return onSessionEnded();
+      if (failure instanceof RequestError && failure.status === 403) {
+        return setActionError(OWNER_ONLY);
+      }
+      // Someone else changed this person first: show them as they are now, and say so.
+      const conflict = versionConflictOf(failure);
+      const latest = (conflict?.current as { photographer?: Photographer } | null)?.photographer;
+      if (latest) setPerson(latest);
+      setActionError(errorText(failure, `${current.name} could not be changed.`));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (error) {
+    return (
+      <p role="alert" className="crm-error">
+        {error}
       </p>
+    );
+  }
+  if (person === undefined) return <p className="crm-k">Loading…</p>;
+  if (person === null) {
+    return (
+      <section className="crm">
+        <h1>Not on your team</h1>
+        <p>
+          <Link to="/team">Back to the team</Link>
+        </p>
+      </section>
+    );
+  }
+
+  return (
+    <section className="crm" aria-labelledby="person-page-heading">
+      <nav aria-label="Breadcrumb" className="crm-crumbs">
+        <Link to="/team">Team</Link> / {person.name}
+      </nav>
+      <header className="crm-header">
+        <div>
+          <h1 id="person-page-heading">{person.name}</h1>
+          <p>
+            {professionsText(person)}
+            {' · '}
+            {person.active ? (
+              <StatusDot tone="booked">Active</StatusDot>
+            ) : (
+              <StatusDot tone="muted">Deactivated</StatusDot>
+            )}
+          </p>
+        </div>
+        {isOwner && (
+          <div className="crm-actions">
+            <Button
+              onClick={() => {
+                setSaved(false);
+                setEditing(true);
+              }}
+            >
+              Edit details
+            </Button>
+            <Button
+              variant="ghost"
+              disabled={busy}
+              onClick={() => void setActive(person, !person.active)}
+            >
+              {person.active ? 'Deactivate' : 'Put back on the team'}
+            </Button>
+          </div>
+        )}
+      </header>
+      {editing && (
+        <Sheet onClose={() => setEditing(false)}>
+          <PersonForm
+            key={person.version}
+            person={person}
+            onClose={() => setEditing(false)}
+            onSaved={(changed) => {
+              setPerson(changed);
+              setEditing(false);
+              setSaved(true);
+            }}
+            onFailure={editFailed}
+          />
+        </Sheet>
+      )}
       {saved && (
-        <p role="status" className="crm-note">
-          {saved}
+        <p role="status" className="crm-note" style={{ marginBottom: 'var(--space-4)' }}>
+          Saved.
         </p>
       )}
-      <div className="crm-actions" style={{ justifyContent: 'flex-end' }}>
-        <Button
-          variant="ghost"
-          onClick={() => {
-            setValues(EMPTY);
-            setProfessions([]);
-            setErrors({});
-            setSaved(null);
-          }}
-        >
-          Clear
-        </Button>
-        <Button type="submit" disabled={busy}>
-          {busy ? 'Saving…' : 'Save person'}
-        </Button>
+      {actionError && (
+        <p role="alert" className="crm-error" style={{ marginBottom: 'var(--space-4)' }}>
+          {actionError}
+        </p>
+      )}
+      <dl className="crm-facts crm-card" style={{ marginBottom: 'var(--space-5)' }}>
+        <dt>Phone</dt>
+        <dd>{person.phone ?? '–'}</dd>
+        <dt>Email</dt>
+        <dd>{person.email ?? '–'}</dd>
+        <dt>On the team since</dt>
+        <dd>{formatCalendarDay(person.createdAt.slice(0, 10))}</dd>
+      </dl>
+      <p className="crm-note" style={{ marginBottom: 'var(--space-5)' }}>
+        {person.active
+          ? `Deactivating keeps ${person.name} on past and booked events, but they can no longer be added to new ones.`
+          : 'Put them back on the team to add them to new events again.'}
+      </p>
+      <div className="crm-split">
+        <div className="crm-card crm-wide">
+          <h2 className="crm-k crm-card-title">Coming events</h2>
+          {events?.length === 0 && <p className="crm-k">Not on any event from today on.</p>}
+          {events && events.length > 0 && (
+            <ul className="crm-person-events">
+              {events.map((event) => (
+                <li key={event.id} className={event.clashesWith.length > 0 ? 'clash' : undefined}>
+                  <Link
+                    className="text-link"
+                    to={`/projects/${event.project.id}/events/${event.id}`}
+                  >
+                    {event.name}
+                  </Link>
+                  <span className="crm-k">
+                    {event.project.name} · {formatEventRange(event)}
+                    {event.role ? ` · ${EVENT_ROLE_LABELS[event.role]}` : ''}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <section className="crm-card crm-side" aria-labelledby="clashes-heading">
+          <h2 id="clashes-heading" className="crm-k crm-card-title">
+            Clashes
+          </h2>
+          {clashes?.length === 0 && <p className="crm-k">No two events share a day.</p>}
+          {clashes && clashes.length > 0 && (
+            <ul className="crm-person-events">
+              {clashes.map((clash) => (
+                <li key={`${clash.event.id}-${clash.with.id}`} className="clash">
+                  <StatusDot tone="alert">
+                    {clash.event.name} ({clash.event.project.name}) and {clash.with.name} (
+                    {clash.with.project.name})
+                  </StatusDot>
+                  <span className="crm-k">
+                    {formatEventRange(clash.event)} and {formatEventRange(clash.with)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       </div>
-    </form>
+    </section>
   );
 }

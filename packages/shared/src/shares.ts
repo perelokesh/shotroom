@@ -161,11 +161,13 @@ export type ShareVisitor = z.infer<typeof shareVisitorSchema>;
 export const shareActivityResponseSchema = z.object({ visitors: z.array(shareVisitorSchema) });
 export type ShareActivityResponse = z.infer<typeof shareActivityResponseSchema>;
 
-/** A client of the studio, with what they did across all its links. */
+/** A client of the studio: contact, projects, and what they did across all its links. */
 export const clientSummarySchema = z.object({
   id: z.string(),
   name: z.string(),
   email: z.string().nullable(),
+  phone: z.string().nullable(),
+  projects: z.array(z.object({ id: z.string(), name: z.string() })),
   links: z.array(z.object({ id: z.string(), name: z.string() })),
   likes: z.number().int().nonnegative(),
   downloads: z.number().int().nonnegative(),

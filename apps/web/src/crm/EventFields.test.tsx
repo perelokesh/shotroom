@@ -5,7 +5,13 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CrewPicker, DoubleBookingWarning, emptyEventDraft, eventRequest } from './EventFields';
+import {
+  CrewPicker,
+  DoubleBookingWarning,
+  emptyEventDraft,
+  eventRequest,
+  type Crew,
+} from './EventFields';
 
 afterEach(cleanup);
 
@@ -16,12 +22,13 @@ const person = (id: string, name: string, professions: Photographer['professions
   phone: null,
   professions,
   active: true,
+  version: 1,
   createdAt: '2026-12-17T10:00:00.000Z',
 });
 const TEAM = [person('a', 'Arjun Nair', ['VIDEOGRAPHER']), person('d', 'Dev Sharma')];
 
-function Picker({ onCrew }: { onCrew: (crew: ReadonlyMap<string, string>) => void }) {
-  const [crew, setCrew] = useState<ReadonlyMap<string, string>>(new Map());
+function Picker({ onCrew }: { onCrew: (crew: Crew) => void }) {
+  const [crew, setCrew] = useState<Crew>(new Map());
   return (
     <MemoryRouter>
       <CrewPicker
@@ -38,7 +45,7 @@ function Picker({ onCrew }: { onCrew: (crew: ReadonlyMap<string, string>) => voi
 }
 
 describe('CrewPicker', () => {
-  it('asks for the role of each person chosen, starting from what they do', async () => {
+  it('asks for the role of each person chosen: the first leads, the next second-shoot', async () => {
     const user = userEvent.setup();
     const onCrew = vi.fn();
     render(<Picker onCrew={onCrew} />);
@@ -46,18 +53,17 @@ describe('CrewPicker', () => {
 
     await user.click(screen.getByRole('button', { name: 'Arjun Nair' }));
     await user.click(screen.getByRole('button', { name: 'Dev Sharma' }));
-    expect(screen.getByLabelText("Arjun Nair's role")).toHaveProperty('value', 'Videographer');
-    expect(screen.getByLabelText("Dev Sharma's role")).toHaveProperty('value', '');
+    expect(screen.getByLabelText("Arjun Nair's role")).toHaveProperty('value', 'LEAD');
+    expect(screen.getByLabelText("Dev Sharma's role")).toHaveProperty('value', 'SECOND_SHOOTER');
     expect(screen.getByText('2 chosen. Clients do not see the crew.')).toBeTruthy();
 
-    await user.clear(screen.getByLabelText("Dev Sharma's role"));
-    await user.type(screen.getByLabelText("Dev Sharma's role"), 'Second shooter');
-    const last = onCrew.mock.calls.at(-1)![0] as ReadonlyMap<string, string>;
+    await user.selectOptions(screen.getByLabelText("Dev Sharma's role"), 'Assistant');
+    const last = onCrew.mock.calls.at(-1)![0] as Crew;
     expect(
       eventRequest({ ...emptyEventDraft({ name: 'Haldi' }), crew: last }, TEAM).photographers,
     ).toEqual([
-      { photographerId: 'a', role: 'Videographer' },
-      { photographerId: 'd', role: 'Second shooter' },
+      { photographerId: 'a', role: 'LEAD' },
+      { photographerId: 'd', role: 'ASSISTANT' },
     ]);
 
     // Taking someone off drops their role field too.
@@ -70,7 +76,7 @@ describe('DoubleBookingWarning', () => {
   const clashes = [
     {
       photographer: { id: 'a', name: 'Arjun Nair' },
-      event: { id: 'e', name: 'Sangeet', date: '2027-02-14', days: 2 },
+      event: { id: 'e', name: 'Sangeet', dateFrom: '2027-02-14', dateTo: '2027-02-15' },
       project: { id: 'p', name: 'Mehta wedding' },
     },
   ];
@@ -87,7 +93,7 @@ describe('DoubleBookingWarning', () => {
         onCancel={onCancel}
       />,
     );
-    const warning = screen.getByRole('alertdialog', { name: 'Already booked that day' });
+    const warning = screen.getByRole('alertdialog', { name: 'Already booked those days' });
     expect(document.activeElement).toBe(warning);
     expect(warning.textContent).toContain('Arjun Nair is on Sangeet (Mehta wedding)');
 
@@ -117,5 +123,19 @@ describe('DoubleBookingWarning', () => {
     document.removeEventListener('keydown', listener);
     expect(onCancel).toHaveBeenCalledOnce();
     expect(page).not.toHaveBeenCalled();
+  });
+});
+
+describe('eventRequest', () => {
+  it('sends a one-day event when the last day is empty, and no days when the first is empty', () => {
+    expect(
+      eventRequest(emptyEventDraft({ name: 'Haldi', dateFrom: '2027-02-13' }), []),
+    ).toMatchObject({ dateFrom: '2027-02-13', dateTo: '2027-02-13' });
+    expect(
+      eventRequest(emptyEventDraft({ name: 'Haldi', dateTo: '2027-02-13' }), []),
+    ).toMatchObject({
+      dateFrom: null,
+      dateTo: null,
+    });
   });
 });

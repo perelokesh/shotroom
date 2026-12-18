@@ -16,6 +16,7 @@ export function fakeAccounts() {
     displayName: name,
     logoKey: null,
     accentColor: null,
+    memberId: `member-${slug}-${role.toLowerCase()}`,
   });
   const studios = new Map<string, StudioRecord>([
     ['alice', record('studio-alice', "Alice's studio", 'alice-studio', 'OWNER')],

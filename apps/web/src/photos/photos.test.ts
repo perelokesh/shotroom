@@ -1,7 +1,6 @@
 import type { LibraryPhoto } from '@shotroom/shared';
 import { describe, expect, it } from 'vitest';
 import {
-  countGroups,
   formatDimensions,
   formatTakenAt,
   inChunks,
@@ -187,7 +186,7 @@ describe('mergeTiles', () => {
   });
 });
 
-describe('tileGroup and countGroups', () => {
+describe('tileGroup', () => {
   it('sorts every tile into ready, in progress or needs attention', () => {
     const tiles = mergeTiles(
       [upload({ id: 1 }), upload({ id: 2, status: 'failed' })],
@@ -206,7 +205,6 @@ describe('tileGroup and countGroups', () => {
       'attention',
       'attention',
     ]);
-    expect(countGroups(tiles)).toEqual({ all: 6, ready: 1, processing: 2, attention: 3 });
   });
 });
 

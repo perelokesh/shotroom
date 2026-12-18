@@ -2,9 +2,11 @@ import type { ProjectDetail } from '@shotroom/shared';
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { RequestError, SessionEndedError } from '../api/http';
+import { ButtonLink } from '../ui/Button';
 import { Chip } from '../ui/ChipToggle';
+import { StatusDot } from '../ui/StatusDot';
 import { UploadPanel } from '../upload/UploadPanel';
-import { errorText, formatEventDays } from './format';
+import { EVENT_ROLE_LABELS, errorText, formatEventRange } from './format';
 import { getProject } from './projectsApi';
 
 type Load =
@@ -88,24 +90,29 @@ function EventView({
           </nav>
           <h1 id="event-heading">{event.name}</h1>
           <p>
-            {[
-              event.date ? formatEventDays(event.date, event.days) : 'No date yet',
-              event.startTime,
-              event.location,
-            ]
-              .filter(Boolean)
-              .join(' · ')}
+            {[formatEventRange(event), event.startTime, event.venue].filter(Boolean).join(' · ')}
+            {event.status === 'CANCELLED' && (
+              <>
+                {' · '}
+                <StatusDot tone="muted">Cancelled</StatusDot>
+              </>
+            )}
           </p>
         </div>
+        {event.status === 'SCHEDULED' && (
+          <ButtonLink variant="ghost" to={`/projects/${project.id}/events/${event.id}/edit`}>
+            Edit event
+          </ButtonLink>
+        )}
       </header>
 
       <div className="crm-card event-crew">
-        <h2 className="crm-k">Photographers</h2>
+        <h2 className="crm-k">Team</h2>
         {event.photographers.length === 0 ? (
           <p className="crm-k">
-            No one yet. Choose the team from{' '}
-            <Link className="text-link" to={`/projects/${project.id}`}>
-              the project
+            No one yet.{' '}
+            <Link className="text-link" to={`/projects/${project.id}/events/${event.id}/edit`}>
+              Choose the team
             </Link>
             .
           </p>
@@ -115,7 +122,9 @@ function EventView({
               <li key={person.id}>
                 <Chip>
                   {person.name}
-                  {person.role && <span className="ui-chip-role">, {person.role}</span>}
+                  {person.role && (
+                    <span className="ui-chip-role">, {EVENT_ROLE_LABELS[person.role]}</span>
+                  )}
                 </Chip>
               </li>
             ))}

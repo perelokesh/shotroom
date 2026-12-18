@@ -28,7 +28,8 @@ const reads = {
 };
 
 /**
- * Makes every read of companies, images, enquiries, projects and events skip deleted rows, also
+ * Makes every read of companies, images, enquiries, projects, events, clients and the team skip
+ * deleted rows, also
  * inside transactions.
  *
  * What it does NOT cover, because Prisma only shows an extension the outermost query:
@@ -45,6 +46,8 @@ const softDeleteQuery = {
   enquiry: reads,
   project: reads,
   event: reads,
+  client: reads,
+  photographer: reads,
 };
 
 export function withSoftDelete(prisma: PrismaClient) {
@@ -88,6 +91,8 @@ export const TENANT_MODELS: ReadonlySet<string> = new Set([
   'EventPhotographer',
   'StudioProfile',
   'ActivityEvent',
+  'Instalment',
+  'IdempotencyKey',
 ]);
 
 /** Operations that pick rows with `where`. Creates name their companyId in `data`, which is required. */

@@ -1,7 +1,9 @@
 // What the CRM routes (enquiries, projects, events, team) share: ids, calendar days, pages and
 // validation answers.
+import { VERSION_CONFLICT, type VersionConflict } from '@shotroom/shared';
 import type { FastifyReply } from 'fastify';
 import { fail } from './http';
+import type { IllegalMove } from './state';
 import { decodeCursor, encodeCursor, type PageCursor } from './images';
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -104,4 +106,32 @@ export function isUniqueViolation(error: unknown): boolean {
   return (
     typeof error === 'object' && error !== null && (error as { code?: string }).code === 'P2002'
   );
+}
+
+/** The 409 for an edit that sent an old version, with the row as it is now. */
+export function versionConflict(reply: FastifyReply, current: unknown) {
+  return reply.code(409).send({ error: VERSION_CONFLICT, current } satisfies VersionConflict);
+}
+
+/** Actor fields for a write by a member: who made it (on create) and who changed it last. */
+export const madeBy = (memberId: string | null) => ({
+  createdById: memberId,
+  updatedById: memberId,
+});
+export const changedBy = (memberId: string | null) => ({ updatedById: memberId });
+
+/** The start of an IST day, as the instant it is everywhere ("2027-02-14" is 18:30 UTC the day before). */
+export function istDayStart(day: string): Date {
+  return new Date(`${day}T00:00:00.000+05:30`);
+}
+
+/** Answers a refused state move: 409, or 403 when only the owner may make it. */
+export function refuseMove(reply: FastifyReply, error: IllegalMove) {
+  return fail(reply, error.statusCode, error.message);
+}
+
+/** Who is writing: for activity lines (the user) and actor fields (the membership). */
+export interface Actor {
+  userId: string;
+  memberId: string;
 }

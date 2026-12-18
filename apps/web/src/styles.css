@@ -356,6 +356,80 @@ button:focus-visible,
   font-size: 0.875rem;
 }
 
+/* The photo's details: hidden behind the (i) button, shown on hover, focus or a tap. */
+.photo-info {
+  position: relative;
+}
+
+.photo-info-button {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--secondary);
+  cursor: pointer;
+  transition:
+    color 0.15s ease,
+    border-color 0.15s ease,
+    transform 0.2s ease;
+}
+
+.photo-info:hover .photo-info-button,
+.photo-info[data-open] .photo-info-button,
+.photo-info-button:focus-visible {
+  border-color: var(--ink);
+  color: var(--ink);
+  transform: scale(1.08);
+}
+
+.photo-dialog .photo-details {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 2;
+  grid-template-columns: 1fr;
+  gap: var(--space-3);
+  width: min(20rem, calc(100vw - 3rem));
+  margin: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-6px) scale(0.98);
+  transform-origin: top right;
+  transition:
+    opacity 0.18s ease,
+    transform 0.18s ease,
+    visibility 0s linear 0.18s;
+  visibility: hidden;
+}
+
+.photo-info:hover .photo-details,
+.photo-info:has(:focus-visible) .photo-details,
+.photo-info[data-open] .photo-details {
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
+  transition:
+    opacity 0.18s ease,
+    transform 0.18s ease;
+  visibility: visible;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .photo-info-button,
+  .photo-dialog .photo-details {
+    transition: none;
+  }
+}
+
 .facts dt {
   color: #4a5158;
 }
@@ -744,7 +818,7 @@ button.lib-picture {
   padding-left: 1.25rem;
 }
 
-@media (max-width: 40rem) {
+@media (width < 48rem) {
   .page {
     padding: 1.5rem 0.75rem;
   }
@@ -868,11 +942,6 @@ fieldset.field legend {
   border-radius: 0.25rem;
   font: inherit;
   font-size: 0.875rem;
-}
-
-/* Links page */
-.links h2 {
-  margin-top: 1.5rem;
 }
 
 .link-list {
@@ -1064,7 +1133,6 @@ fieldset.field legend {
   letter-spacing: -0.01em;
 }
 
-.gallery-studio,
 .gallery-meta {
   margin: 0;
   color: #4a5158;
@@ -1106,7 +1174,7 @@ fieldset.field legend {
   border: 0;
   border-radius: 0;
   background: none;
-  cursor: zoom-in;
+  cursor: pointer;
 }
 
 /* The tile clips its corners, so the ring sits inside the photo. */
@@ -1385,7 +1453,7 @@ fieldset.field legend {
   visibility: hidden;
 }
 
-@media (max-width: 40rem) {
+@media (width < 48rem) {
   .gallery-page {
     padding: 1.5rem 0.75rem 3rem;
   }
@@ -1458,32 +1526,6 @@ fieldset.field legend {
 .activity-what {
   color: var(--ink-3);
   font-size: 0.875rem;
-}
-
-/* Clients */
-.client-table {
-  width: 100%;
-  margin-top: 1rem;
-  border-collapse: collapse;
-  font-size: 0.9375rem;
-}
-
-.client-table th,
-.client-table td {
-  padding: 0.625rem 0.75rem 0.625rem 0;
-  border-bottom: 1px solid var(--line);
-  text-align: left;
-  vertical-align: top;
-}
-
-.client-table th {
-  color: var(--ink-3);
-  font-weight: 500;
-}
-
-.client-table .number {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
 }
 
 /* Signed out: what the product does, next to the sign-in form. */
@@ -1569,6 +1611,9 @@ fieldset.field legend {
 .studio-main > .health {
   margin-top: 0;
 }
+
+/* Breakpoints, used the same everywhere: phone below 48rem (768px), tablet 48 to 64rem, desktop
+   from 64rem (1024px). 30rem is kept only for small-phone tweaks. */
 
 /* Side bar */
 .ui-sidenav {
@@ -1708,45 +1753,6 @@ fieldset.field legend {
   border-color: var(--ink);
   background: var(--ink);
   color: var(--paper);
-}
-
-/* Switch */
-.ui-switch {
-  position: relative;
-  flex: 0 0 36px;
-  width: 36px;
-  height: 20px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: var(--border);
-  cursor: pointer;
-}
-
-.ui-switch::after {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--paper);
-  content: '';
-  transition: transform 120ms ease-out;
-}
-
-.ui-switch[aria-checked='true'] {
-  background: var(--ink);
-}
-
-.ui-switch[aria-checked='true']::after {
-  transform: translateX(16px);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ui-switch::after {
-    transition: none;
-  }
 }
 
 /* Status */
@@ -2104,13 +2110,7 @@ fieldset.field legend {
   color: var(--muted);
 }
 
-/* A person's coming events on the Team page. */
-.crm-subhead {
-  margin: var(--space-5) 0 var(--space-2);
-  font-size: 15px;
-  font-weight: 500;
-}
-
+/* A person's coming events on their Team page. */
 .crm-person-events {
   display: flex;
   flex-direction: column;
@@ -2207,7 +2207,7 @@ fieldset.field legend {
   color: var(--secondary);
 }
 
-@media (width < 40rem) {
+@media (width < 48rem) {
   .crm-grid-2 {
     grid-template-columns: 1fr;
   }
@@ -2221,10 +2221,23 @@ fieldset.field legend {
 
 .crm-tabs ul {
   display: flex;
-  gap: var(--space-6);
+  flex-wrap: wrap;
+  gap: 0 var(--space-6);
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+/* Six tabs on a phone: two rows, with room for a thumb. */
+@media (width < 30rem) {
+  .crm-tabs ul {
+    gap: 0 var(--space-5);
+  }
+
+  .crm-tabs a {
+    min-height: 44px;
+    box-sizing: border-box;
+  }
 }
 
 .crm-tabs a {
@@ -2244,16 +2257,6 @@ fieldset.field legend {
 .crm-tabs a[aria-current='page'] {
   border-bottom-color: var(--ink);
   color: var(--ink);
-}
-
-.library-filter select {
-  max-width: 16rem;
-  padding: 0.375rem 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 0.25rem;
-  background: var(--card);
-  color: var(--ink);
-  font: inherit;
 }
 
 /* Studio settings: the form beside a preview of the header and a gallery card. */
@@ -2430,7 +2433,7 @@ fieldset.field legend {
   border-bottom: 0;
 }
 
-@media (max-width: 640px) {
+@media (width < 48rem) {
   .activity-line {
     grid-template-columns: 1fr;
   }
@@ -2502,7 +2505,7 @@ fieldset.field legend {
   margin: var(--space-3) 0 0;
 }
 
-@media (max-width: 900px) {
+@media (width < 64rem) {
   .home-grid {
     grid-template-columns: 1fr;
   }
@@ -2517,4 +2520,591 @@ fieldset.field legend {
   margin: 0 0 var(--space-3);
   font-size: 13px;
   font-weight: 400;
+}
+
+/* The phone's bottom bar: Home, Enquiries, Projects, Team and More. Only below 48rem, where the side
+   bar keeps just the studio's name. */
+.ui-bottombar {
+  display: none;
+}
+
+@media (width < 48rem) {
+  .ui-sidenav nav,
+  .ui-sidenav .sidenav-who {
+    display: none;
+  }
+
+  .ui-sidenav {
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .studio-main {
+    padding-bottom: calc(var(--space-16) + 64px);
+  }
+
+  .ui-bottombar {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 20;
+    display: block;
+    border-top: 1px solid var(--hairline);
+    background: var(--card);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .ui-bottombar ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .ui-bottombar-items {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+  }
+
+  .ui-bottombar-items :is(a, button) {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 56px;
+    border: 0;
+    background: none;
+    color: var(--secondary);
+    font: inherit;
+    font-size: 12px;
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .ui-bottombar-items :is(a[aria-current='page'], button.current) {
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .ui-bottombar-more {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-4);
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .ui-bottombar-more a {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    min-height: 44px;
+    color: var(--ink);
+    text-decoration: none;
+  }
+
+  .ui-bottombar-more button {
+    min-height: 44px;
+  }
+}
+
+/* Project hub, client and person pages */
+.project-line {
+  font-variant-numeric: tabular-nums;
+}
+
+.crm-next {
+  margin: 0;
+}
+
+.crm-card-title {
+  margin: 0 0 var(--space-3);
+  font-size: 13px;
+}
+
+.crm-big {
+  margin: var(--space-2) 0 var(--space-3);
+  font-size: 18px;
+  font-weight: 500;
+}
+
+.crm-client-name {
+  margin: 4px 0 10px;
+  font-size: 18px;
+  font-weight: 500;
+}
+
+.crm-team-events {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.crm-team-events > li {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.crm-clash {
+  color: var(--bad, #b3261e);
+}
+
+.crm-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: flex-end;
+  margin-bottom: var(--space-4);
+}
+
+.crm-filter-row > * {
+  flex: 1 1 10rem;
+}
+
+.crm-filter-row > .ui-button {
+  flex: 0 0 auto;
+}
+
+.crm-plan-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.crm-plan-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: var(--space-3);
+  align-items: end;
+}
+
+@media (width < 30rem) {
+  .crm-plan-row {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .crm-plan-row > .ui-button {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+}
+
+.crm-plan-sum {
+  margin: var(--space-2) 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.crm-plan-sum.bad {
+  color: var(--bad, #b3261e);
+}
+
+.crm-plan-start {
+  align-self: flex-start;
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Home: the setup checklist and the weeks ahead */
+.home-setup ol {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.home-setup li {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.home-setup li.done {
+  color: var(--secondary);
+  text-decoration: line-through;
+}
+
+.home-week + .home-week {
+  margin-top: var(--space-4);
+}
+
+.home-week h3 {
+  margin: 0 0 var(--space-2);
+  color: var(--secondary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+/* ------------------------------------------------------------------------------------------------
+   Responsive shell: the content cap on wide screens, the icon rail on tablets, page titles that
+   scale, and thumb-sized controls on touch screens.
+   ------------------------------------------------------------------------------------------------ */
+.studio-main > * {
+  max-width: 1440px;
+}
+
+.crm-header h1 {
+  font-size: clamp(26px, 4vw + 10px, 40px);
+  overflow-wrap: anywhere;
+}
+
+@media (48rem <= width < 64rem) {
+  .ui-sidenav {
+    flex-basis: 72px;
+    align-items: center;
+    padding: var(--space-5) var(--space-2);
+  }
+
+  .ui-sidenav .studio-name,
+  .ui-sidenav .powered-by,
+  .sidenav-who > span {
+    display: none;
+  }
+
+  .ui-sidenav a {
+    justify-content: center;
+    width: 48px;
+    height: 44px;
+    padding: 0;
+  }
+
+  .ui-sidenav-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .sidenav-who {
+    align-items: center;
+    padding: 0;
+    text-align: center;
+  }
+
+  .sidenav-who button {
+    padding: var(--space-1);
+    font-size: 12px;
+    white-space: normal;
+  }
+
+  .studio-main {
+    padding: var(--space-6) var(--space-6) var(--space-16);
+  }
+}
+
+@media (width < 48rem) {
+  .crm-header {
+    align-items: stretch;
+    margin-bottom: var(--space-5);
+  }
+
+  .crm-header > .crm-actions,
+  .crm-header > .ui-button {
+    width: 100%;
+  }
+
+  .crm-header > .crm-actions > * {
+    flex: 1 1 auto;
+  }
+}
+
+@media (pointer: coarse) {
+  .studio-shell
+    :is(
+      .ui-button,
+      .ui-chip-toggle,
+      button.quiet,
+      .add-photos,
+      select,
+      input:not([type='checkbox'], [type='radio'])
+    ) {
+    min-height: 44px;
+  }
+
+  .ui-row-button {
+    min-height: 44px;
+  }
+}
+
+/* Tables: scroll inside their card on tablets; one card per row on phones. */
+.crm-card.table-card {
+  overflow-x: auto;
+}
+
+@media (width < 48rem) {
+  .ui-table-cards,
+  .ui-table-cards tbody,
+  .ui-table-cards tr,
+  .ui-table-cards tbody :is(th, td) {
+    display: block;
+  }
+
+  .ui-table-cards thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .ui-table-cards tbody tr {
+    padding: var(--space-3) var(--space-1);
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .ui-table-cards tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .ui-table-cards tbody :is(th, td) {
+    padding: 2px 0;
+    border-bottom: 0;
+    text-align: left;
+  }
+
+  .ui-table-cards tbody th {
+    margin-bottom: var(--space-1);
+    font-size: 16px;
+  }
+
+  .ui-table-cards tbody td {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    align-items: baseline;
+  }
+
+  .ui-table-cards tbody td::before {
+    content: attr(data-label);
+    flex: 0 0 6.5rem;
+    color: var(--muted);
+    font-size: 13px;
+  }
+
+  .ui-table-cards .ui-not-phone {
+    display: none !important;
+  }
+
+  .ui-table-cards .ui-row-button {
+    width: 100%;
+  }
+}
+
+/* Side panels as sheets below 64rem (ui/Sheet.tsx). */
+.ui-sheet-backdrop {
+  display: none;
+}
+
+@media (width < 64rem) {
+  .ui-sheet {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    width: min(420px, 100%);
+    max-width: none;
+    margin: 0;
+    overflow-y: auto;
+    border-radius: 0;
+    box-shadow: -8px 0 24px rgb(0 0 0 / 12%);
+  }
+
+  .ui-sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 39;
+    display: block;
+    background: rgb(0 0 0 / 35%);
+  }
+
+  body.ui-sheet-open {
+    overflow: hidden;
+  }
+}
+
+@media (width < 48rem) {
+  .ui-sheet {
+    width: 100%;
+    padding-bottom: calc(var(--space-8) + env(safe-area-inset-bottom));
+    box-shadow: none;
+  }
+}
+
+/* Confirm deal, on its own page. */
+.crm-deal-page {
+  max-width: 880px;
+}
+
+.crm-deal-page .crm-form {
+  gap: var(--space-6);
+}
+
+/* Gallery links inside a CRM page (All galleries, a project's Gallery tab). */
+.crm .link-list {
+  margin-bottom: var(--space-4);
+  padding: 0 var(--space-5);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+}
+
+.crm .link-row:last-child {
+  border-bottom: 0;
+}
+
+.crm-view-chips {
+  margin-bottom: var(--space-4);
+}
+
+.crm-owner-note {
+  margin-bottom: var(--space-4);
+}
+
+.crm-split > .crm-side-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.crm-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+
+.crm-notes {
+  white-space: pre-wrap;
+}
+
+.upload-into {
+  margin: var(--space-3) 0 var(--space-4);
+  color: var(--secondary);
+}
+
+.upload-into strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+/* Delete project: quiet until asked, then plainly red. */
+.crm-danger .crm-danger-button {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.crm-danger .crm-danger-button.solid {
+  background: var(--danger);
+  color: #fff;
+}
+
+/* FormPanel (ui/FormPanel.tsx): above the list on a desktop, a sheet below 64rem. */
+.crm-form-panel {
+  margin-bottom: var(--space-5);
+}
+
+@media (width >= 64rem) {
+  .crm-form-panel {
+    max-width: 880px;
+  }
+}
+
+/* Inside a tablet drawer the two columns are too narrow: one column there too. */
+@media (width < 64rem) {
+  .crm-form-panel .crm-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.crm-form-panel-actions {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--hairline);
+}
+
+.crm-form-panel .crm-fieldset {
+  min-width: 0;
+}
+
+/* A project tab's own header: what it holds on the left, its action on the right. */
+.crm-tab-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-4);
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-bottom: var(--space-4);
+}
+
+.crm-tab-bar p {
+  margin: 2px 0 0;
+}
+
+.crm .crm-tab-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 500;
+}
+
+.crm-empty-state {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  align-items: flex-start;
+  max-width: 560px;
+}
+
+.crm-empty-state p {
+  margin: 0;
+}
+
+@media (width < 48rem) {
+  .crm-tab-bar > .ui-button {
+    width: 100%;
+  }
+}
+
+/* A link row's eye: opens the gallery as the client sees it. */
+.link-open {
+  display: inline-grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--secondary);
+  cursor: pointer;
+  transition:
+    color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.link-open:hover,
+.link-open:focus-visible {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+
+/* Every control on a gallery link, and on the client's gallery, shows the hand on hover. */
+.link-row :is(button, a, summary, label):not(:disabled),
+.gallery-page :is(button, a, label):not(:disabled) {
+  cursor: pointer;
 }

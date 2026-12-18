@@ -68,9 +68,15 @@ test('a studio shares a photo and sees which client liked it', async ({ page, br
       .digest('hex');
   expect(await sha256((await downloaded.path())!)).toBe(await sha256(SAMPLE));
 
-  await page.getByRole('link', { name: 'Clients' }).click();
-  await expect(page.getByRole('cell', { name: 'Priya' })).toBeVisible();
-  await page.getByRole('link', { name: 'Links' }).click();
+  await page
+    .getByRole('navigation', { name: 'Studio' })
+    .getByRole('link', { name: 'Clients' })
+    .click();
+  // Priya only gave her name in the gallery: she is a gallery visitor, not a booked client.
+  await page.getByRole('button', { name: /^Gallery visitors/ }).click();
+  await expect(page.getByRole('rowheader', { name: 'Priya' })).toBeVisible();
+  // Share links left the side bar; the page is still there, and on each project's Gallery tab.
+  await page.goto('/links');
   await page.getByRole('button', { name: 'Who liked and downloaded' }).first().click();
   await expect(page.getByText('Liked e2e-sample.jpg')).toBeVisible();
   await expect(page.getByText('1 download', { exact: false }).first()).toBeVisible();
@@ -150,12 +156,12 @@ test('a link that has ended, or was turned off, shows the client it is no longer
     { cwd: API_DIR, stdio: 'inherit' },
   );
   await expectClosed(browser, endedUrl);
-  await page.getByRole('link', { name: 'Links' }).click();
+  await page.goto('/links');
   await expect(page.locator('.link-row', { hasText: 'E2E ended' })).toContainText('Ended');
 
   // Turned off from the Links page.
   const offUrl = await makeLink(page, projectId, 'E2E turned off');
-  await page.getByRole('link', { name: 'Links' }).click();
+  await page.goto('/links');
   const row = page.locator('.link-row', { hasText: 'E2E turned off' });
   await row.getByRole('button', { name: 'Turn off' }).click();
   await row.getByRole('button', { name: 'Turn off' }).click();
@@ -171,7 +177,7 @@ test('a link changed to web copies only hands out the web copy and nothing else'
   const url = await makeLink(page, projectId, 'E2E web only');
 
   // The studio narrows the downloads after making the link.
-  await page.getByRole('link', { name: 'Links' }).click();
+  await page.goto('/links');
   const row = page.locator('.link-row', { hasText: 'E2E web only' });
   await row.getByRole('button', { name: 'Change' }).click();
   await row.getByLabel('Original file').uncheck();
