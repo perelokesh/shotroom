@@ -37,8 +37,11 @@ test("a studio's pages show the studio, by its host and by its path", async ({ p
   await expect(sidebar.getByText('Powered by Shootroom')).toBeVisible();
 
   // Settings: a light accent is refused with its ratio; a dark one is kept.
-  await page.getByRole('link', { name: 'Studio settings' }).click();
-  await expect(page.getByRole('heading', { name: 'Studio settings' })).toBeVisible();
+  await page
+    .getByRole('navigation', { name: 'Studio' })
+    .getByRole('link', { name: 'Settings' })
+    .click();
+  await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible();
   await page.getByLabel('Tagline').fill('Weddings across Karnataka');
   await page.getByLabel('Accent colour', { exact: true }).fill('#F5C518');
   await expect(page.getByText(/contrast of 1\.63:1/)).toBeVisible();

@@ -12,11 +12,17 @@ function pick(onFiles: (files: File[]) => void) {
   };
 }
 
-export function AddPhotosButton({ onFiles }: { onFiles: (files: File[]) => void }) {
+export function AddPhotosButton({
+  onFiles,
+  label = 'Add photos',
+}: {
+  onFiles: (files: File[]) => void;
+  label?: string;
+}) {
   return (
     <label className="add-photos">
       <input type="file" multiple accept={ACCEPT} onChange={pick(onFiles)} />
-      Add photos
+      {label}
     </label>
   );
 }
@@ -33,8 +39,8 @@ export function UploadDropZone({
   children,
 }: {
   empty: boolean;
-  /** The project this page shows, if any. */
-  scopeName: string | null;
+  /** The project (or event) this page shows. */
+  scopeName: string;
   onFiles: (files: File[]) => void;
   /** Shown above the invitation: the heading, actions and messages. */
   head: ReactNode;
@@ -63,9 +69,7 @@ export function UploadDropZone({
         <label className={dragging ? 'dropzone dragging' : 'dropzone'}>
           <input type="file" multiple accept={ACCEPT} onChange={pick(onFiles)} />
           <span className="dropzone-title">
-            {scopeName
-              ? `No photos in ${scopeName} yet. Choose photos or drop them here`
-              : 'No photos yet. Choose photos or drop them here'}
+            {`No photos in ${scopeName} yet. Choose photos or drop them here`}
           </span>
           <span className="dropzone-hint">
             RAW and JPEG files, up to {formatBytes(UPLOAD_MAX_FILE_BYTES)} each

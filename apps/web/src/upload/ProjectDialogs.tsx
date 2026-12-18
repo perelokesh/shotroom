@@ -68,9 +68,10 @@ function NoProjects() {
 }
 
 /**
- * Asked before files are sent: which project they belong to. Starts on the page's project, else the
- * last one used, else the most recent. Cancel sends nothing. On an event's page (`pageEvent`) the
- * project and event are the page's, and the dialog only confirms them.
+ * Asked before files are sent. Photos are always added inside a project (`pageProjectId`), so the
+ * dialog only confirms it: no list of the studio's other projects (and their clients) is shown. On
+ * an event's page (`pageEvent`) they go under that event too. Without a page project it falls back
+ * to asking which one. Cancel sends nothing.
  */
 export function UploadDialog({
   fileCount,
@@ -92,18 +93,20 @@ export function UploadDialog({
   const dialog = useModal();
   const started = useRef(false);
   const [chosen, setChosen] = useState<string | null>(null);
-  const value =
-    chosen ??
-    (projects
-      ? defaultProject(projects, { pageProjectId, lastUsedId: lastUploadProject() })
-      : null);
+  const fixed = pageProjectId
+    ? (projects?.find((candidate) => candidate.id === pageProjectId) ?? null)
+    : null;
+  const value = fixed
+    ? fixed.id
+    : (chosen ??
+      (projects
+        ? defaultProject(projects, { pageProjectId, lastUsedId: lastUploadProject() })
+        : null));
   const files = fileCount === 1 ? '1 photo' : `${fileCount} photos`;
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    const project = projects?.find(
-      (candidate) => candidate.id === (pageEvent ? pageProjectId : value),
-    );
+    const project = projects?.find((candidate) => candidate.id === value);
     if (!project) return;
     started.current = true;
     onStart(pageEvent ? { ...project, event: pageEvent } : project);
@@ -123,14 +126,21 @@ export function UploadDialog({
         <h3 id="upload-dialog-title">Upload {files}</h3>
         {projects === null && <p className="muted">Loading your projects…</p>}
         {projects?.length === 0 && <NoProjects />}
-        {pageEvent && projects && (
-          <p>
-            Into {pageEvent.name}, in{' '}
-            {projects.find((candidate) => candidate.id === pageProjectId)?.name ?? 'its project'}.
+        {fixed && (
+          <p className="upload-into">
+            {pageEvent ? (
+              <>
+                Into <strong>{pageEvent.name}</strong>, in <strong>{fixed.name}</strong>.
+              </>
+            ) : (
+              <>
+                Into <strong>{fixed.name}</strong>.
+              </>
+            )}{' '}
             You can move them later.
           </p>
         )}
-        {!pageEvent && projects && projects.length > 0 && value && (
+        {!fixed && projects && projects.length > 0 && value && (
           <ProjectSelect
             label="Project"
             projects={projects}

@@ -48,7 +48,7 @@ describe('the accent suggested from the logo', () => {
 
   it('is not offered without one', async () => {
     renderSettings(profile({ suggestedAccent: null, logoUrl: null }));
-    await screen.findByRole('heading', { name: 'Studio settings' });
+    await screen.findByRole('heading', { name: 'Settings', level: 1 });
     expect(screen.queryByText(/From your logo/)).toBeNull();
   });
 });

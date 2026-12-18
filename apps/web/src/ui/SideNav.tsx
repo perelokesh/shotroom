@@ -31,9 +31,9 @@ export function SideNav({
         <ul>
           {items.map((item) => (
             <li key={item.to}>
-              <NavLink to={item.to} end={item.end}>
+              <NavLink to={item.to} end={item.end} title={item.label}>
                 {item.icon}
-                {item.label}
+                <span className="ui-sidenav-label">{item.label}</span>
               </NavLink>
             </li>
           ))}

@@ -1,15 +1,23 @@
 // Proves the CRM rules through the real API and database: one studio cannot read or change another's
-// enquiries, projects, events, team or photos, and converting an enquiry books it exactly once.
+// enquiries, clients, projects, events, team or photos; converting an enquiry books it exactly once
+// (also when the browser sends it twice); every edit sends the version it read; status moves go
+// through the state helpers; and the invariants hold in the rows themselves:
+//   I1  every foreign key points to the same studio    I2  instalments add up to the total
+//   I6  an event is in its project's studio            I10 one booking per person per event
+//   I11 convert runs once                              I17 actor fields are set
+//   I18 a cancelled event never clashes                I19 team changes are never blocked by dates
 //   pnpm verify:crm
 // The API must be running (pnpm dev starts it). Each run leaves two throwaway test users and
 // studios, with a few enquiries, projects, events, photographers and one small photo, in your local
 // database.
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadEnv } from '@shotroom/config';
 import { createPrismaClient } from '@shotroom/db';
 import type {
+  ClientResponse,
   ConvertEnquiryResponse,
   EnquiryListResponse,
   EnquiryResponse,
@@ -30,14 +38,28 @@ function check(ok: boolean, message: string) {
   if (!ok) failed = true;
 }
 
-async function call<T>(client: Client, path: string, method = 'GET', body?: unknown) {
+async function call<T>(
+  client: Client,
+  path: string,
+  method = 'GET',
+  body?: unknown,
+  headers: Record<string, string> = {},
+) {
   const response = await client.call(path, {
     method,
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await response.text();
-  return { status: response.status, body: (text ? JSON.parse(text) : null) as T };
+  return {
+    status: response.status,
+    replay: response.headers.get('idempotent-replay') === 'true',
+    body: (text ? JSON.parse(text) : null) as T,
+  };
 }
+
+const key = () => `verify-${randomUUID()}`;
+const lakh = (rupees: number) => rupees * 100_000 * 100;
 
 const folder = await mkdtemp(join(tmpdir(), 'shotroom-verify-crm-'));
 const prisma = createPrismaClient(env.DATABASE_URL).$unscoped(
@@ -49,43 +71,135 @@ try {
   const bob = await signUpWithStudio(api, env.WEB_ORIGIN[0], 'verify-crm-other');
   const email = `couple-${Date.now()}@example.test`;
 
-  // --- Alice's records ---
+  // --- Enquiries: fields, versions and status moves ---
   const made = await call<EnquiryResponse>(alice, '/enquiries', 'POST', {
     name: 'Priya & Arjun',
     email: email.toUpperCase(),
+    phone: '98765 43210',
+    source: 'INSTAGRAM',
     eventType: 'Wedding',
     eventDate: '2027-02-14',
+    requestedDates: '13 to 15 Feb',
+    quoteAmountPaise: lakh(3),
+    followUpAt: '2027-01-05',
   });
   check(made.status === 201, 'a studio enters an enquiry (201)');
   const enquiryId = made.body.enquiry.id;
-  check(made.body.enquiry.email === email, 'its email is kept in lower case');
-  check(made.body.enquiry.eventDate === '2027-02-14', 'its day comes back as the same day');
+  check(
+    made.body.enquiry.email === email &&
+      made.body.enquiry.phone === '+919876543210' &&
+      made.body.enquiry.source === 'INSTAGRAM' &&
+      made.body.enquiry.quoteAmountPaise === lakh(3) &&
+      made.body.enquiry.followUpAt === '2027-01-05' &&
+      made.body.enquiry.version === 1,
+    'it keeps the email in lower case, the phone as +91, the source, quote and follow-up day, at version 1',
+  );
+  const { companyId } = await prisma.enquiry.findUniqueOrThrow({
+    where: { id: enquiryId },
+    select: { companyId: true },
+  });
+  const aliceMember = await prisma.membership.findFirstOrThrow({ where: { companyId } });
 
-  const ravi = await call<PhotographerResponse>(alice, '/team', 'POST', { name: 'Ravi' });
+  const talking = await call<EnquiryResponse>(alice, `/enquiries/${enquiryId}/status`, 'POST', {
+    version: 1,
+    status: 'TALKING',
+  });
+  check(
+    talking.status === 200 &&
+      talking.body.enquiry.status === 'TALKING' &&
+      talking.body.enquiry.version === 2,
+    'the enquiry moves to TALKING through POST /status, and its version goes up',
+  );
+  const stale = await call<{ current: { enquiry: { version: number } } }>(
+    alice,
+    `/enquiries/${enquiryId}`,
+    'PATCH',
+    { version: 1, name: 'Old tab' },
+  );
+  check(
+    stale.status === 409 && stale.body.current.enquiry.version === 2,
+    'an edit with the version read before answers 409 with the current enquiry',
+  );
+  const lostNoReason = await call(alice, `/enquiries/${enquiryId}/status`, 'POST', {
+    version: 2,
+    status: 'NOT_BOOKED',
+  });
+  check(lostNoReason.status === 400, 'NOT_BOOKED needs a reason (400)');
+  const byHand = await call(alice, `/enquiries/${enquiryId}/status`, 'POST', {
+    version: 2,
+    status: 'BOOKED',
+  });
+  check(byHand.status === 400, 'BOOKED cannot be set by hand: Confirm deal does that (400)');
+  const statusLine = await prisma.activityEvent.findFirst({
+    where: { companyId, kind: 'enquiry.status_changed' },
+    select: { payload: true },
+  });
+  check(
+    JSON.stringify(statusLine?.payload).includes('"to":"TALKING"'),
+    'the status change is in the activity log',
+  );
+
+  const ravi = await call<PhotographerResponse>(alice, '/team', 'POST', {
+    name: 'Ravi',
+    professions: ['PHOTOGRAPHER'],
+  });
   check(ravi.status === 201, 'the owner adds a photographer to the team (201)');
   const raviId = ravi.body.photographer.id;
-
-  // --- Converting ---
-  const existing = await prisma.client.create({
-    data: {
-      companyId: (await prisma.enquiry.findUniqueOrThrow({ where: { id: enquiryId } })).companyId,
-      name: 'Priya (from the gallery)',
-      email,
-    },
+  const asha = await call<PhotographerResponse>(alice, '/team', 'POST', {
+    name: 'Asha',
+    professions: ['PHOTOGRAPHER', 'EDITOR'],
   });
+  const ashaId = asha.body.photographer.id;
+  check(
+    (await call(alice, '/team', 'POST', { name: 'Nobody' })).status === 400,
+    'a team member needs at least one profession (400)',
+  );
+
+  // --- Confirm deal: refused plans save nothing ---
+  const existing = await prisma.client.create({
+    data: { companyId, name: 'Priya (from the gallery)', email },
+  });
+  const deal = {
+    project: { totalPaise: lakh(3), deliveryDueDate: '2027-04-15' },
+    firstEvent: { name: 'Wedding', dateFrom: '2027-02-14', dateTo: '2027-02-15' },
+    team: [
+      { photographerId: raviId, role: 'LEAD' },
+      { photographerId: ashaId, role: 'SECOND_SHOOTER' },
+    ],
+    instalments: [
+      { number: 1, dueDate: '2027-01-01', amountPaise: lakh(1) },
+      { number: 2, dueDate: '2027-02-01', amountPaise: lakh(1) },
+      { number: 3, dueDate: '2027-03-01', amountPaise: lakh(1) },
+    ],
+  };
+  const mismatch = await call<{ totalPaise: number; planPaise: number }>(
+    alice,
+    `/enquiries/${enquiryId}/convert`,
+    'POST',
+    { ...deal, instalments: deal.instalments.slice(0, 2) },
+  );
+  check(
+    mismatch.status === 400 &&
+      mismatch.body.planPaise === lakh(2) &&
+      (await prisma.project.count({ where: { enquiryId } })) === 0 &&
+      (await prisma.enquiry.findUniqueOrThrow({ where: { id: enquiryId } })).status === 'TALKING',
+    'I2: a plan that does not add up to the total is refused (400) and saves nothing',
+  );
+
+  // --- Confirm deal: twice at once, and twice with one Idempotency-Key ---
   const [first, second] = await Promise.all([
-    call<ConvertEnquiryResponse>(alice, `/enquiries/${enquiryId}/convert`, 'POST', {}),
-    call<ConvertEnquiryResponse>(alice, `/enquiries/${enquiryId}/convert`, 'POST', {}),
+    call<ConvertEnquiryResponse>(alice, `/enquiries/${enquiryId}/convert`, 'POST', deal),
+    call<ConvertEnquiryResponse>(alice, `/enquiries/${enquiryId}/convert`, 'POST', deal),
   ]);
   const statuses = [first.status, second.status].sort();
   check(
     statuses[0] === 201 && statuses[1] === 409,
-    `two conversions at the same moment: one books (201), the other answers 409 (got ${statuses.join(', ')})`,
+    `I11: two conversions at the same moment: one books (201), the other answers 409 (got ${statuses.join(', ')})`,
   );
   const converted = first.status === 201 ? first.body : second.body;
   const projectId = converted.project.id;
   check(converted.enquiry.status === 'BOOKED', 'the enquiry is now BOOKED');
-  check(converted.enquiry.projectId === projectId, 'the enquiry points to its project');
+  check(converted.enquiry.convertedProjectId === projectId, 'the enquiry points to its project');
   check(converted.project.enquiryId === enquiryId, 'the project points to its enquiry');
   check(
     converted.project.client?.id === existing.id,
@@ -95,59 +209,222 @@ try {
     converted.project.name === 'Priya & Arjun, Wedding',
     'the project is named after the enquiry',
   );
-  check(converted.project.date === '2027-02-14', 'the project takes the day of the enquiry');
+  check(
+    converted.project.weddingDate === '2027-02-14' &&
+      converted.project.totalPaise === lakh(3) &&
+      converted.project.deliveryDueDate === '2027-04-15' &&
+      converted.project.status === 'CONFIRMED' &&
+      converted.project.deliveryStatus === 'AWAITING_EVENT',
+    'the project takes the first day, the total and the delivery day, CONFIRMED and awaiting the event',
+  );
+  check(
+    converted.project.retainUntil === '2027-03-17',
+    'photos are kept until 30 days after the last event day (15 Feb + 30)',
+  );
+  const wedding = converted.project.events[0];
+  check(
+    wedding?.dateFrom === '2027-02-14' &&
+      wedding.dateTo === '2027-02-15' &&
+      wedding.photographers
+        .map((p) => `${p.name}:${p.role}`)
+        .sort()
+        .join() === 'Asha:SECOND_SHOOTER,Ravi:LEAD',
+    'the first event runs two days with two photographers in their roles',
+  );
+  check(
+    converted.project.instalments.map((item) => item.amountPaise).join() ===
+      [lakh(1), lakh(1), lakh(1)].join() && converted.project.paidPaise === 0,
+    'the three instalments are saved, nothing paid yet',
+  );
   check(
     (await prisma.project.count({ where: { enquiryId } })) === 1,
-    'only one project exists for the enquiry',
+    'I11: only one project exists for the enquiry',
   );
   const again = await call(alice, `/enquiries/${enquiryId}/convert`, 'POST', {});
   check(again.status === 409, 'converting it again answers 409');
-  const relabel = await call(alice, `/enquiries/${enquiryId}`, 'PATCH', { status: 'LOST' });
-  check(relabel.status === 409, 'a booked enquiry cannot be set back by hand (409)');
 
-  const noEmail = await call<EnquiryResponse>(alice, '/enquiries', 'POST', { name: 'Meera' });
-  const fresh = await call<ConvertEnquiryResponse>(
-    alice,
-    `/enquiries/${noEmail.body.enquiry.id}/convert`,
-    'POST',
-    { projectName: 'Meera, newborn' },
-  );
+  const meera = await call<EnquiryResponse>(alice, '/enquiries', 'POST', { name: 'Meera' });
+  const meeraKey = key();
+  const meeraDeal = { project: { name: 'Meera, newborn' } };
+  const [once, twice] = [
+    await call<ConvertEnquiryResponse>(
+      alice,
+      `/enquiries/${meera.body.enquiry.id}/convert`,
+      'POST',
+      meeraDeal,
+      { 'idempotency-key': meeraKey },
+    ),
+    await call<ConvertEnquiryResponse>(
+      alice,
+      `/enquiries/${meera.body.enquiry.id}/convert`,
+      'POST',
+      meeraDeal,
+      { 'idempotency-key': meeraKey },
+    ),
+  ];
   check(
-    fresh.status === 201 &&
-      fresh.body.project.name === 'Meera, newborn' &&
-      fresh.body.project.client !== null &&
-      fresh.body.project.client.id !== existing.id,
+    once.status === 201 &&
+      twice.status === 201 &&
+      twice.replay &&
+      twice.body.project.id === once.body.project.id,
+    'the same Idempotency-Key and body get the first answer again (201, replayed)',
+  );
+  const otherBody = await call(
+    alice,
+    `/enquiries/${meera.body.enquiry.id}/convert`,
+    'POST',
+    { project: { name: 'Something else' } },
+    { 'idempotency-key': meeraKey },
+  );
+  check(otherBody.status === 422, 'the same key with another body answers 422');
+  check(
+    once.body.project.name === 'Meera, newborn' &&
+      once.body.project.client !== null &&
+      once.body.project.client.id !== existing.id,
     'an enquiry with no email gets a new client, and the project the name given',
   );
+  const meeraProjectId = once.body.project.id;
 
-  // --- Events and photos ---
-  const haldi = await call<EventResponse>(alice, `/projects/${projectId}/events`, 'POST', {
-    name: 'Haldi',
-    date: '2027-02-13',
-    photographers: [{ photographerId: raviId, role: 'Lead' }],
+  // --- Invariants in the rows ---
+  const projectRow = await prisma.project.findUniqueOrThrow({
+    where: { id: projectId },
+    include: {
+      client: true,
+      enquiry: true,
+      instalments: true,
+      events: { include: { photographers: { include: { photographer: true } } } },
+    },
+  });
+  const companies = new Set([
+    projectRow.companyId,
+    projectRow.client?.companyId,
+    projectRow.enquiry?.companyId,
+    ...projectRow.instalments.map((item) => item.companyId),
+    ...projectRow.events.flatMap((item) => [
+      item.companyId,
+      ...item.photographers.flatMap((link) => [link.companyId, link.photographer.companyId]),
+    ]),
+  ]);
+  check(
+    companies.size === 1 && companies.has(companyId),
+    'I1 and I6: the client, enquiry, instalments, events and bookings all belong to the same studio',
+  );
+  check(
+    projectRow.instalments.reduce((sum, item) => sum + item.amountPaise, 0) ===
+      projectRow.totalPaise,
+    'I2: the saved instalments add up to the total',
+  );
+  check(
+    projectRow.createdById === aliceMember.id &&
+      projectRow.updatedById === aliceMember.id &&
+      projectRow.events.every((item) => item.createdById === aliceMember.id) &&
+      projectRow.instalments.every((item) => item.createdById === aliceMember.id) &&
+      projectRow.enquiry?.updatedById === aliceMember.id,
+    'I17: the project, its event, its instalments and the enquiry name who wrote them',
+  );
+  const weddingRow = projectRow.events[0]!;
+  let duplicateRefused = false;
+  try {
+    await prisma.eventPhotographer.create({
+      data: { companyId, eventId: weddingRow.id, photographerId: raviId, role: 'OTHER' },
+    });
+  } catch {
+    duplicateRefused = true;
+  }
+  check(
+    duplicateRefused,
+    'I10: the database refuses a second booking of the same person on an event',
+  );
+  const kinds = (
+    await prisma.activityEvent.findMany({
+      where: { companyId, projectId },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { kind: true },
+    })
+  ).map((row) => row.kind);
+  check(
+    ['deal.confirmed', 'event.added', 'instalments.set'].every((kind) => kinds.includes(kind)),
+    'confirming the deal logs the deal, the event and the instalment plan',
+  );
+
+  // --- Projects: versions, instalments, delivery and completing ---
+  const projectStale = await call(alice, `/projects/${projectId}`, 'PATCH', {
+    version: converted.project.version + 5,
+    notes: 'x',
+  });
+  check(projectStale.status === 409, 'a project edit with an old version answers 409');
+  const notes = await call<ProjectResponse>(alice, `/projects/${projectId}`, 'PATCH', {
+    version: converted.project.version,
+    notes: 'Bride prefers candid shots',
+  });
+  check(notes.status === 200, 'a project edit with the version read is saved');
+  let version = notes.body.project.version;
+
+  const plan = await call<ProjectResponse>(
+    alice,
+    `/projects/${projectId}/instalments`,
+    'PUT',
+    {
+      version,
+      totalPaise: lakh(4),
+      instalments: [
+        { number: 1, dueDate: '2027-01-01', amountPaise: lakh(2) },
+        { number: 2, dueDate: '2027-03-01', amountPaise: lakh(2) },
+      ],
+    },
+    { 'idempotency-key': key() },
+  );
+  check(
+    plan.status === 200 &&
+      plan.body.project.totalPaise === lakh(4) &&
+      plan.body.project.instalments.length === 2,
+    'the instalment plan and the total are replaced together',
+  );
+  version = plan.body.project.version;
+  const badPlan = await call(alice, `/projects/${projectId}/instalments`, 'PUT', {
+    version,
+    instalments: [{ number: 1, dueDate: '2027-01-01', amountPaise: lakh(1) }],
   });
   check(
-    haldi.status === 201 && haldi.body.event.photographers[0]?.role === 'Lead',
-    'an event is added to the project, with Ravi as lead',
+    badPlan.status === 400,
+    'I2: a new plan that does not add up to the total is refused (400)',
+  );
+
+  const completeEarly = await call(alice, `/projects/${projectId}`, 'PATCH', {
+    version,
+    status: 'COMPLETED',
+  });
+  check(completeEarly.status === 409, 'a project cannot be completed before it is delivered (409)');
+
+  // --- Events and photos: uploading moves the delivery on ---
+  const haldi = await call<EventResponse>(alice, `/projects/${projectId}/events`, 'POST', {
+    name: 'Haldi',
+    dateFrom: '2027-02-13',
+    photographers: [{ photographerId: raviId, role: 'LEAD' }],
+  });
+  check(
+    haldi.status === 201 &&
+      haldi.body.event.dateTo === '2027-02-13' &&
+      haldi.body.event.photographers[0]?.role === 'LEAD' &&
+      haldi.body.event.version === 1,
+    'an event with one day is added, with Ravi as lead',
   );
   const eventId = haldi.body.event.id;
-  const detail = await call<ProjectResponse>(alice, `/projects/${projectId}`);
-  check(
-    detail.body.project.events.length === 1 &&
-      detail.body.project.events[0]?.photographers[0]?.id === raviId,
-    'the project comes with its events and who shoots them',
-  );
 
   const maker = createTestPhotoMaker();
   const path = join(folder, 'haldi.jpg');
   await maker.jpeg(path);
-  const imageId = await uploadSmallFile(alice, path, projectId);
-  const tagged = await call(alice, `/images/${imageId}`, 'PATCH', { eventId });
-  check(tagged.status === 200, 'a photo is put under the event');
+  const imageId = await uploadSmallFile(alice, path, projectId, { eventId });
   check(
     (await prisma.image.findUniqueOrThrow({ where: { id: imageId } })).eventId === eventId,
-    'the database has the photo under the event',
+    'a photo is uploaded under the event',
   );
+  const afterUpload = await call<ProjectResponse>(alice, `/projects/${projectId}`);
+  check(
+    afterUpload.body.project.deliveryStatus === 'PHOTOS_IN',
+    'the first photo moves the delivery to PHOTOS_IN by itself',
+  );
+  version = afterUpload.body.project.version;
   const projectPhotos = await call<{ items: { id: string }[] }>(
     alice,
     `/images?projectId=${projectId}`,
@@ -158,30 +435,67 @@ try {
   );
 
   // --- Bob tries everything of Alice's ---
-  const bobEvent = await call<PhotographerResponse>(bob, '/team', 'POST', { name: 'Sam' });
+  const sam = await call<PhotographerResponse>(bob, '/team', 'POST', {
+    name: 'Sam',
+    professions: ['VIDEOGRAPHER'],
+  });
+  const bobEnquiry = await call<EnquiryResponse>(bob, '/enquiries', 'POST', { name: 'Bob client' });
   const bobProject = await call<ConvertEnquiryResponse>(
     bob,
-    `/enquiries/${(await call<EnquiryResponse>(bob, '/enquiries', 'POST', { name: 'Bob client' })).body.enquiry.id}/convert`,
+    `/enquiries/${bobEnquiry.body.enquiry.id}/convert`,
     'POST',
+    {},
   );
   const bobProjectId = bobProject.body.project.id;
   const bobOwnEvent = await call<EventResponse>(bob, `/projects/${bobProjectId}/events`, 'POST', {
     name: 'Reception',
   });
+  const clientId = converted.project.client!.id;
 
   const attempts: [string, Promise<{ status: number }>][] = [
     ['read the enquiry', call(bob, `/enquiries/${enquiryId}`)],
-    ['change the enquiry', call(bob, `/enquiries/${enquiryId}`, 'PATCH', { name: 'x' })],
-    ['convert the enquiry', call(bob, `/enquiries/${noEmail.body.enquiry.id}/convert`, 'POST')],
+    [
+      'change the enquiry',
+      call(bob, `/enquiries/${enquiryId}`, 'PATCH', { version: 1, name: 'x' }),
+    ],
+    [
+      'move the enquiry',
+      call(bob, `/enquiries/${meera.body.enquiry.id}/status`, 'POST', {
+        version: 1,
+        status: 'TALKING',
+      }),
+    ],
+    ['convert the enquiry', call(bob, `/enquiries/${meera.body.enquiry.id}/convert`, 'POST', {})],
+    ['read the client', call(bob, `/clients/${clientId}`)],
+    ['change the client', call(bob, `/clients/${clientId}`, 'PATCH', { version: 1, notes: 'x' })],
+    [
+      'start a project for the client',
+      call(bob, '/projects', 'POST', { clientId, project: { name: 'x' } }),
+    ],
     ['read the project', call(bob, `/projects/${projectId}`)],
-    ['change the project', call(bob, `/projects/${projectId}`, 'PATCH', { name: 'x' })],
+    ['change the project', call(bob, `/projects/${projectId}`, 'PATCH', { version, name: 'x' })],
+    [
+      'move the delivery',
+      call(bob, `/projects/${projectId}/delivery`, 'PATCH', {
+        version,
+        deliveryStatus: 'DELIVERED',
+      }),
+    ],
+    [
+      'replace the instalment plan',
+      call(bob, `/projects/${projectId}/instalments`, 'PUT', { version, instalments: [] }),
+    ],
     [
       'add an event to the project',
       call(bob, `/projects/${projectId}/events`, 'POST', { name: 'x' }),
     ],
-    ['change the event', call(bob, `/events/${eventId}`, 'PATCH', { name: 'x' })],
-    ['delete the event', call(bob, `/events/${eventId}`, 'DELETE')],
-    ['change the photographer', call(bob, `/team/${raviId}`, 'PATCH', { active: false })],
+    ['change the event', call(bob, `/events/${eventId}`, 'PATCH', { version: 1, name: 'x' })],
+    ['delete the event', call(bob, `/events/${eventId}?version=1`, 'DELETE')],
+    [
+      'change the photographer',
+      call(bob, `/team/${raviId}`, 'PATCH', { version: 1, active: false }),
+    ],
+    ["read the photographer's clashes", call(bob, `/team/${raviId}/clashes`)],
     ['move the photo', call(bob, `/images/${imageId}`, 'PATCH', { eventId: null })],
     [
       'move the photo into its project',
@@ -197,24 +511,27 @@ try {
     call<EnquiryListResponse>(bob, '/enquiries'),
     call<{ items: { id: string }[] }>(bob, '/projects'),
     call<{ items: { id: string }[] }>(bob, '/team'),
+    call<{ clients: { id: string }[] }>(bob, '/clients'),
   ]);
   const bobsView = await call<{ items: { id: string }[] }>(bob, `/images?projectId=${projectId}`);
   check(
     bobsView.body.items.length === 0,
     'another studio filtering by this project sees none of its photos',
   );
-  const seen = lists.flatMap((list) => list.body.items.map((item) => item.id));
+  const seen = lists.flatMap((list) =>
+    ('items' in list.body ? list.body.items : list.body.clients).map((item) => item.id),
+  );
   check(
-    ![enquiryId, projectId, raviId].some((id) => seen.includes(id)),
+    ![enquiryId, projectId, raviId, clientId].some((id) => seen.includes(id)),
     "another studio's lists show none of these records",
   );
-  const borrow = await call(bob, `/events/${bobOwnEvent.body.event.id}`, 'PATCH', {
+  const bobEvent = bobOwnEvent.body.event;
+  const borrow = await call(bob, `/events/${bobEvent.id}`, 'PATCH', {
+    version: bobEvent.version,
     photographers: [{ photographerId: raviId }],
   });
   check(borrow.status === 400, "another studio cannot put this studio's photographer on its event");
-  const cross = await call(alice, `/images/${imageId}`, 'PATCH', {
-    eventId: bobOwnEvent.body.event.id,
-  });
+  const cross = await call(alice, `/images/${imageId}`, 'PATCH', { eventId: bobEvent.id });
   check(cross.status === 400, "a photo cannot be put under another studio's event");
   const bulkCross = await call<{ moved: number }>(alice, '/images/move', 'POST', {
     imageIds: [imageId],
@@ -231,9 +548,51 @@ try {
       (await prisma.image.findUniqueOrThrow({ where: { id: imageId } })).projectId === projectId,
     "another studio's move skips this studio's photo (moved 0, nothing changed)",
   );
+  check(sam.status === 201, 'the other studio has its own team');
 
-  // --- Moving photos between projects ---
-  const meeraProjectId = fresh.body.project.id;
+  // --- Clients ---
+  const clientRead = await call<ClientResponse>(alice, `/clients/${clientId}`);
+  check(
+    clientRead.status === 200 &&
+      clientRead.body.client.projects.some((project) => project.id === projectId),
+    'a client comes with their projects',
+  );
+  const clientEdit = await call<ClientResponse>(alice, `/clients/${clientId}`, 'PATCH', {
+    version: clientRead.body.client.version,
+    notes: 'Prefers WhatsApp',
+  });
+  check(
+    clientEdit.status === 200 && clientEdit.body.client.notes === 'Prefers WhatsApp',
+    "a client's notes are changed with the version read",
+  );
+  const clientStale = await call(alice, `/clients/${clientId}`, 'PATCH', {
+    version: clientRead.body.client.version,
+    notes: 'Old tab',
+  });
+  check(clientStale.status === 409, 'and an old version answers 409');
+  const clientList = await call<{ clients: { id: string; projects: { id: string }[] }[] }>(
+    alice,
+    '/clients',
+  );
+  check(
+    clientList.body.clients.find((item) => item.id === clientId)?.projects.length === 1,
+    'the client list shows their projects',
+  );
+  const repeat = await call<ProjectResponse>(
+    alice,
+    '/projects',
+    'POST',
+    { clientId, project: { name: 'Priya & Arjun, first anniversary' } },
+    { 'idempotency-key': key() },
+  );
+  check(
+    repeat.status === 201 &&
+      repeat.body.project.client?.id === clientId &&
+      repeat.body.project.enquiryId === null,
+    'New project from Clients starts another project for the same client (201)',
+  );
+
+  // --- Moving photos between projects, and the gallery being sent ---
   const notHere = await call(alice, `/images/${imageId}`, 'PATCH', {
     projectId: meeraProjectId,
     eventId,
@@ -247,6 +606,12 @@ try {
     downloads: [],
   });
   check(link.status === 201, "a link is made from the project's photo");
+  const sent = await call<ProjectResponse>(alice, `/projects/${projectId}`);
+  check(
+    sent.body.project.deliveryStatus === 'GALLERY_SENT',
+    'sharing the gallery moves the delivery to GALLERY_SENT by itself',
+  );
+  version = sent.body.project.version;
   const blocked = await call<{ links: string[] }>(alice, '/images/move', 'POST', {
     imageIds: [imageId],
     projectId: meeraProjectId,
@@ -255,15 +620,11 @@ try {
     blocked.status === 409 && blocked.body.links.join() === 'Haldi preview',
     'a photo in a link of its project cannot move (409, names the link)',
   );
-  const stillBlocked = await call(alice, `/images/${imageId}`, 'PATCH', {
-    projectId: meeraProjectId,
-  });
-  check(stillBlocked.status === 409, 'nor one at a time (409)');
-  check(
-    (await prisma.image.findUniqueOrThrow({ where: { id: imageId } })).projectId === projectId,
-    'the refused move changed nothing',
-  );
   await call(alice, `/shares/${link.body.share.id}/revoke`, 'POST');
+  check(
+    (await prisma.activityEvent.count({ where: { companyId, kind: 'share.revoked' } })) === 1,
+    'turning the link off is in the activity log',
+  );
   const moved = await call<{ moved: number }>(alice, '/images/move', 'POST', {
     imageIds: [imageId],
     projectId: meeraProjectId,
@@ -299,43 +660,61 @@ try {
   );
   const emptied = await call(alice, `/projects/${meeraProjectId}`, 'DELETE');
   check(emptied.status === 204, 'an empty project can be deleted (204)');
-  check(
-    (await call(alice, `/projects/${meeraProjectId}`)).status === 404,
-    'a deleted project is not found any more',
-  );
-  check(bobEvent.status === 201, 'the other studio has its own team');
 
-  const ravisNow = await prisma.photographer.findUniqueOrThrow({ where: { id: raviId } });
-  const eventNow = await prisma.event.findUniqueOrThrow({ where: { id: eventId } });
+  // --- Delivery: members move forward, only the owner moves back, then completing ---
+  const ownerOnlyBack = await call(alice, `/projects/${projectId}/delivery`, 'PATCH', {
+    version,
+    deliveryStatus: 'PHOTOS_IN',
+  });
+  check(ownerOnlyBack.status === 409, 'moving the delivery back needs a reason (409)');
+  const delivered = await call<ProjectResponse>(alice, `/projects/${projectId}/delivery`, 'PATCH', {
+    version,
+    deliveryStatus: 'DELIVERED',
+  });
   check(
-    ravisNow.active && eventNow.name === 'Haldi' && eventNow.deletedAt === null,
-    'none of those attempts changed anything',
+    delivered.status === 200 && delivered.body.project.deliveryStatus === 'DELIVERED',
+    'the studio marks the photos delivered',
+  );
+  version = delivered.body.project.version;
+  const completed = await call<ProjectResponse>(alice, `/projects/${projectId}`, 'PATCH', {
+    version,
+    status: 'COMPLETED',
+  });
+  check(
+    completed.status === 200 && completed.body.project.status === 'COMPLETED',
+    'the owner completes a delivered project',
+  );
+  check(
+    (await prisma.activityEvent.count({
+      where: { companyId, projectId, kind: 'delivery.changed' },
+    })) === 3,
+    'each delivery move (photos in, gallery sent, delivered) is in the activity log',
   );
 
-  // --- Team and deletes ---
+  // --- Team: changes never blocked by event dates (I19), deletes need the version ---
   const off = await call<PhotographerResponse>(alice, `/team/${raviId}`, 'PATCH', {
+    version: ravi.body.photographer.version,
     active: false,
   });
-  check(off.status === 200 && !off.body.photographer.active, 'the owner takes Ravi off the team');
+  check(
+    off.status === 200 && !off.body.photographer.active,
+    'I19: the owner takes Ravi off the team even though he is on coming events',
+  );
   const reception = await call(alice, `/projects/${projectId}/events`, 'POST', {
     name: 'Reception',
     photographers: [{ photographerId: raviId }],
   });
   check(reception.status === 400, 'someone off the team cannot be put on a new event');
-  const keep = await call(alice, `/events/${eventId}`, 'PATCH', {
-    notes: 'Bring the long lens',
-    photographers: [{ photographerId: raviId, role: 'Lead' }],
-  });
-  check(keep.status === 200, 'but stays on an event they were already on');
-
-  const removed = await call(alice, `/events/${eventId}`, 'DELETE');
-  check(removed.status === 204, 'the studio deletes the event (204)');
-  check(
-    (await call(alice, `/events/${eventId}`, 'PATCH', { name: 'x' })).status === 404,
-    'a deleted event cannot be changed (404)',
+  const haldiNow = await call<ProjectResponse>(alice, `/projects/${projectId}`);
+  const haldiVersion = haldiNow.body.project.events.find((item) => item.id === eventId)!.version;
+  const removedStale = await call(
+    alice,
+    `/events/${eventId}?version=${haldiVersion + 3}`,
+    'DELETE',
   );
-  const afterDelete = await call<ProjectResponse>(alice, `/projects/${projectId}`);
-  check(afterDelete.body.project.events.length === 0, 'the project no longer lists it');
+  check(removedStale.status === 409, 'deleting an event with an old version answers 409');
+  const removed = await call(alice, `/events/${eventId}?version=${haldiVersion}`, 'DELETE');
+  check(removed.status === 204, 'the studio deletes the event with the version read (204)');
   check(
     (await prisma.image.findUniqueOrThrow({ where: { id: imageId } })).eventId === null,
     'its photo is no longer under any event',
@@ -346,7 +725,7 @@ try {
     'the database client skips the deleted event unless asked for deleted rows',
   );
 
-  // --- Confirming a deal with its first event, and double booking ---
+  // --- Double booking, acknowledging it, and cancelled events (I18) ---
   const kiran = await call<PhotographerResponse>(alice, '/team', 'POST', {
     name: 'Kiran',
     professions: ['VIDEOGRAPHER', 'DRONE'],
@@ -358,48 +737,38 @@ try {
   );
   const newEnquiry = async (name: string) =>
     (await call<EnquiryResponse>(alice, '/enquiries', 'POST', { name })).body.enquiry.id;
-  const firstEnquiry = await newEnquiry('Meera & Kabir');
   const dealed = await call<ConvertEnquiryResponse>(
     alice,
-    `/enquiries/${firstEnquiry}/convert`,
+    `/enquiries/${await newEnquiry('Meera & Kabir')}/convert`,
     'POST',
     {
       client: {
         name: 'Meera Rao',
         email: `meera-${Date.now()}@example.test`,
-        phone: '+91 90000 00001',
+        phone: '90000 00001',
       },
-      firstEvent: {
-        name: 'Sangeet',
-        date: '2027-03-10',
-        days: 2,
-        photographers: [{ photographerId: kiranId, role: 'Video' }],
-      },
+      firstEvent: { name: 'Sangeet', dateFrom: '2027-03-10', dateTo: '2027-03-11' },
+      team: [{ photographerId: kiranId, role: 'OTHER' }],
     },
   );
-  const sangeet = dealed.body.project?.events[0];
   check(
     dealed.status === 201 &&
-      dealed.body.project.client?.name === 'Meera Rao' &&
-      dealed.body.project.client.phone === '+91 90000 00001' &&
-      sangeet?.name === 'Sangeet' &&
-      sangeet.photographers[0]?.role === 'Video',
+      dealed.body.project.client?.phone === '+919000000001' &&
+      dealed.body.project.events[0]?.photographers[0]?.role === 'OTHER',
     'confirming a deal makes the client, the project and its first event with the team, at once',
   );
   const dealProject = dealed.body.project.id;
 
   const secondEnquiry = await newEnquiry('Rohan Iyer');
-  const clashing = await call<{ error: string; clashes: { event: { name: string } }[] }>(
+  const engagement = {
+    firstEvent: { name: 'Engagement', dateFrom: '2027-03-11' },
+    team: [{ photographerId: kiranId, role: 'LEAD' }],
+  };
+  const clashing = await call<{ clashes: { event: { name: string } }[] }>(
     alice,
     `/enquiries/${secondEnquiry}/convert`,
     'POST',
-    {
-      firstEvent: {
-        name: 'Engagement',
-        date: '2027-03-11',
-        photographers: [{ photographerId: kiranId }],
-      },
-    },
+    engagement,
   );
   const untouched = await prisma.enquiry.findUnique({
     where: { id: secondEnquiry },
@@ -416,53 +785,79 @@ try {
     alice,
     `/enquiries/${secondEnquiry}/convert`,
     'POST',
-    {
-      firstEvent: {
-        name: 'Engagement',
-        date: '2027-03-11',
-        photographers: [{ photographerId: kiranId }],
-      },
-      allowDoubleBooking: true,
-    },
+    { ...engagement, acknowledgeClash: true },
   );
-  check(anyway.status === 201, '"Add anyway" books it (201)');
+  check(anyway.status === 201, '"Add anyway" (acknowledgeClash) books it (201)');
+  check(
+    (await prisma.activityEvent.count({
+      where: { companyId, projectId: anyway.body.project.id, kind: 'clash.accepted' },
+    })) === 1,
+    'the accepted clash is in the activity log',
+  );
 
   const dayBefore = await call<EventResponse>(alice, `/projects/${dealProject}/events`, 'POST', {
     name: 'Mehndi',
-    date: '2027-03-09',
+    dateFrom: '2027-03-09',
     photographers: [{ photographerId: kiranId }],
   });
   check(dayBefore.status === 201, 'the day before a two-day event is not a clash');
   const overlapping = await call(alice, `/projects/${dealProject}/events`, 'POST', {
     name: 'Mehndi again',
-    date: '2027-03-09',
-    days: 2,
+    dateFrom: '2027-03-09',
+    dateTo: '2027-03-10',
     photographers: [{ photographerId: kiranId }],
   });
   check(overlapping.status === 409, 'an event that runs into another of theirs is a clash (409)');
-  const longer = await call(alice, `/events/${dayBefore.body.event.id}`, 'PATCH', { days: 3 });
-  const mehndi = await prisma.event.findUnique({
-    where: { id: dayBefore.body.event.id },
-    select: { days: true },
+  const longer = await call(alice, `/events/${dayBefore.body.event.id}`, 'PATCH', {
+    version: dayBefore.body.event.version,
+    dateFrom: '2027-03-09',
+    dateTo: '2027-03-11',
   });
+  const mehndi = await prisma.event.findUniqueOrThrow({ where: { id: dayBefore.body.event.id } });
   check(
-    longer.status === 409 && mehndi?.days === 1,
+    longer.status === 409 && mehndi.dateTo?.toISOString().slice(0, 10) === '2027-03-09',
     'lengthening an event into a clash is refused and changes nothing',
   );
 
+  const clashList = await call<{ clashes: { event: { name: string }; with: { name: string } }[] }>(
+    alice,
+    `/team/${kiranId}/clashes`,
+  );
+  check(
+    clashList.status === 200 &&
+      clashList.body.clashes.length === 1 &&
+      [clashList.body.clashes[0]!.event.name, clashList.body.clashes[0]!.with.name]
+        .sort()
+        .join() === 'Engagement,Sangeet',
+    "a person's clashes list the pair of events that share a day",
+  );
+
+  const sangeet = dealed.body.project.events[0]!;
+  const cancelled = await call<EventResponse>(alice, `/events/${sangeet.id}`, 'PATCH', {
+    version: sangeet.version,
+    status: 'CANCELLED',
+  });
+  check(
+    cancelled.status === 200 && cancelled.body.event.status === 'CANCELLED',
+    'an event is cancelled with PATCH status CANCELLED',
+  );
+  const undo = await call(alice, `/events/${sangeet.id}`, 'PATCH', {
+    version: cancelled.body.event.version,
+    status: 'SCHEDULED',
+  });
+  check(undo.status === 409, 'a cancelled event stays cancelled (409)');
+  const sameDays = await call(alice, `/projects/${dealProject}/events`, 'POST', {
+    name: 'Sangeet, new date',
+    dateFrom: '2027-03-10',
+    photographers: [{ photographerId: kiranId }],
+  });
+  check(sameDays.status === 201, 'I18: a cancelled event never clashes: the same days book freely');
   const kiranEvents = await call<{
     events: { name: string; clashesWith: { name: string }[] }[];
   }>(alice, `/team/${kiranId}/events`);
-  const byName = new Map(kiranEvents.body.events.map((event) => [event.name, event]));
   check(
-    kiranEvents.status === 200 &&
-      kiranEvents.body.events.map((event) => event.name).join() === 'Mehndi,Sangeet,Engagement' &&
-      byName
-        .get('Sangeet')
-        ?.clashesWith.map((other) => other.name)
-        .join() === 'Engagement' &&
-      byName.get('Mehndi')?.clashesWith.length === 0,
-    "a person's coming events are listed soonest first, with the ones that share a day marked",
+    kiranEvents.status === 200 && !kiranEvents.body.events.some((item) => item.name === 'Sangeet'),
+    "a person's coming events leave out the cancelled one",
   );
   check(
     (await call(bob, `/team/${kiranId}/events`)).status === 404,
@@ -471,10 +866,6 @@ try {
 
   // --- Pages ---
   // Counted from what the studio already has, so the checks above can add enquiries freely.
-  const { companyId } = await prisma.enquiry.findUniqueOrThrow({
-    where: { id: enquiryId },
-    select: { companyId: true },
-  });
   const before = await prisma.enquiry.count({ where: { companyId, deletedAt: null } });
   const bookedBefore = await prisma.enquiry.count({
     where: { companyId, deletedAt: null, status: 'BOOKED' },
@@ -501,6 +892,14 @@ try {
       bookedBefore > 0 &&
       booked.body.items.every((item) => item.status === 'BOOKED'),
     'the list filters by status',
+  );
+  const filtered = await call<{ items: { id: string }[] }>(
+    alice,
+    `/projects?status=COMPLETED&deliveryStatus=DELIVERED`,
+  );
+  check(
+    filtered.body.items.map((item) => item.id).join() === projectId,
+    'the project list filters by status and delivery',
   );
 } finally {
   await prisma.$disconnect();

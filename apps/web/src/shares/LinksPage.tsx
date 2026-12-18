@@ -19,7 +19,10 @@ import {
   updateShare,
 } from './api';
 
-/** Every link the studio has made, newest first, with copy, change and turn off. */
+/**
+ * All galleries: every link the studio has made, newest first, with copy, change and turn off. A
+ * project's own links, with the same actions, are on its Gallery tab.
+ */
 export function LinksPage({ onSessionEnded }: { onSessionEnded: () => void }) {
   const {
     items: shares,
@@ -35,17 +38,22 @@ export function LinksPage({ onSessionEnded }: { onSessionEnded: () => void }) {
   });
 
   return (
-    <section aria-labelledby="links-heading" className="links">
-      <h2 id="links-heading">Links</h2>
+    <section aria-labelledby="links-heading" className="crm links">
+      <header className="crm-header">
+        <div>
+          <h1 id="links-heading">All galleries</h1>
+          <p>Every gallery link you have sent, across your projects.</p>
+        </div>
+      </header>
       {error && (
-        <p role="alert" className="bad">
+        <p role="alert" className="crm-error">
           {error}
         </p>
       )}
-      {shares === null && !error && <p className="muted">Loading your links…</p>}
+      {shares === null && !error && <p className="crm-k">Loading your galleries…</p>}
       {shares?.length === 0 && (
-        <p className="muted">
-          No links yet. In Photos, choose Select, pick the photos for a client and choose Share.
+        <p className="crm-k">
+          No galleries yet. Open a project and choose Share gallery once its photos are in.
         </p>
       )}
       {shares && shares.length > 0 && (
@@ -65,7 +73,8 @@ function stateText(share: ShareSummary): string {
   return share.expiresAt ? `Open until ${formatDay(share.expiresAt)}` : 'Open, no end date';
 }
 
-function LinkRow({ share, onChanged }: { share: ShareSummary; onChanged: () => void }) {
+/** One gallery link with copy, change, turn off and who looked. Used here and on a project's Gallery tab. */
+export function LinkRow({ share, onChanged }: { share: ShareSummary; onChanged: () => void }) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -164,15 +173,36 @@ function LinkRow({ share, onChanged }: { share: ShareSummary; onChanged: () => v
           ) : (
             <>
               <button onClick={() => void copy()}>Copy link</button>
-              <a className="text-link" href={url} target="_blank" rel="noreferrer">
-                Open
-              </a>
               <button className="quiet" disabled={editing} onClick={() => setEditing(true)}>
                 Change
               </button>
               <button className="quiet" onClick={() => setConfirming(true)}>
                 Turn off
               </button>
+              {/* Last: the gallery as the client sees it, in a new tab. */}
+              <a
+                className="link-open"
+                href={url}
+                target="_blank"
+                rel="noreferrer"
+                aria-label={`Open ${share.name} as the client sees it`}
+                title="Open as the client sees it"
+              >
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+              </a>
             </>
           )}
         </div>

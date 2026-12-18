@@ -1,14 +1,25 @@
-import type { HomeEvent, HomeResponse, HomeWaitingItem } from '@shotroom/shared';
+import {
+  HOME_COPY,
+  SETUP_STEP_LABELS,
+  addCalendarDays,
+  type HomeEvent,
+  type HomeResponse,
+  type HomeSetup,
+  type HomeWaitingItem,
+  type SetupStep,
+} from '@shotroom/shared';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { ActivityLine } from '../activity/ActivityPage';
 import { formatWhen } from '../activity/describe';
 import { SessionEndedError } from '../api/http';
 import {
+  DELIVERY_STATUS_LABELS,
+  ENQUIRY_STATUS_LABELS,
+  EVENT_ROLE_LABELS,
+  errorText,
   formatCalendarDay,
   formatEventDays,
-  ENQUIRY_STATUS_LABELS,
-  errorText,
 } from '../crm/format';
 import { Chip } from '../ui/ChipToggle';
 import { StatusDot } from '../ui/StatusDot';
@@ -89,16 +100,93 @@ export function HomePage({
   );
 }
 
+/** Where each setup step is done. */
+const SETUP_LINKS: Record<SetupStep, string> = {
+  profile: '/settings',
+  team: '/team',
+  enquiry: '/enquiries',
+  photos: '/projects',
+  gallery: '/projects',
+};
+
+/** The first five things a new studio does. Hidden once all five are done. */
+function SetupChecklist({ setup }: { setup: HomeSetup }) {
+  if (setup.done) return null;
+  const done = setup.steps.filter((item) => item.done).length;
+  return (
+    <section className="crm-card home-section home-wide home-setup" aria-labelledby="home-setup">
+      <div className="home-section-head">
+        <h2 id="home-setup">
+          {HOME_COPY.setupTitle}{' '}
+          <span className="home-count">
+            {done} of {setup.steps.length}
+          </span>
+        </h2>
+      </div>
+      <ol>
+        {setup.steps.map((item) => (
+          <li key={item.step} className={item.done ? 'done' : undefined}>
+            <span aria-hidden="true">{item.done ? '✓' : '○'}</span>
+            {item.done ? (
+              <span>
+                {SETUP_STEP_LABELS[item.step]}
+                <span className="visually-hidden">, done</span>
+              </span>
+            ) : (
+              <Link className="text-link" to={SETUP_LINKS[item.step]}>
+                {SETUP_STEP_LABELS[item.step]}
+              </Link>
+            )}
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+/**
+ * Events by the week they start in (weeks from Monday, IST days): "This week", "Next week", then
+ * "Week of 4 Jan".
+ */
+export function byWeek(
+  events: readonly HomeEvent[],
+  today: string,
+): { label: string; events: HomeEvent[] }[] {
+  const weekStart = (day: string) => {
+    const weekday = (new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7; // Monday is 0
+    return addCalendarDays(day, -weekday);
+  };
+  const thisWeek = weekStart(today);
+  const groups = new Map<string, HomeEvent[]>();
+  for (const event of events) {
+    const start = weekStart(event.dateFrom < today ? today : event.dateFrom);
+    groups.set(start, [...(groups.get(start) ?? []), event]);
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([start, list]) => ({
+      label:
+        start === thisWeek
+          ? 'This week'
+          : start === addCalendarDays(thisWeek, 7)
+            ? 'Next week'
+            : `Week of ${formatCalendarDay(start)}`,
+      events: list,
+    }));
+}
+
 function HomeSections({ home }: { home: HomeResponse }) {
   return (
     <div className="home-grid">
+      <SetupChecklist setup={home.setup} />
+
       <HomeSection
         id="home-tomorrow"
         title="Tomorrow"
         count={home.tomorrow.count}
         shown={home.tomorrow.items.length}
         more={{ to: '/projects', label: 'All projects' }}
-        empty="Nothing booked for tomorrow."
+        empty={`${HOME_COPY.tomorrowEmpty}.`}
       >
         <EventList events={home.tomorrow.items} label="Tomorrow's events" />
       </HomeSection>
@@ -108,7 +196,7 @@ function HomeSections({ home }: { home: HomeResponse }) {
         <div className="home-section-head">
           <h2 id="home-payments">Payments due</h2>
         </div>
-        <p className="crm-k">Payments start with the next update</p>
+        <p className="crm-k">{HOME_COPY.paymentsEmpty}</p>
       </section>
 
       <HomeSection
@@ -119,7 +207,12 @@ function HomeSections({ home }: { home: HomeResponse }) {
         more={{ to: '/projects', label: 'All projects' }}
         empty="Nothing else booked in the next two weeks."
       >
-        <EventList events={home.upcoming.items} label="Events in the next two weeks" />
+        {byWeek(home.upcoming.items, home.today).map((week) => (
+          <div key={week.label} className="home-week">
+            <h3>{week.label}</h3>
+            <EventList events={week.events} label={`Events ${week.label.toLowerCase()}`} />
+          </div>
+        ))}
       </HomeSection>
 
       <HomeSection
@@ -139,7 +232,7 @@ function HomeSections({ home }: { home: HomeResponse }) {
 
       <HomeSection
         id="home-activity"
-        title="Recent activity"
+        title={HOME_COPY.recentActivity}
         count={home.activity.count}
         shown={home.activity.items.length}
         more={{ to: '/activity', label: 'All activity' }}
@@ -207,9 +300,9 @@ function EventList({ events, label }: { events: HomeEvent[]; label: string }) {
           <span className="crm-k">
             {[
               event.project.name,
-              formatEventDays(event.date, event.days),
+              formatEventDays(event.dateFrom, event.dateTo),
               event.startTime,
-              event.location,
+              event.venue,
             ]
               .filter(Boolean)
               .join(' · ')}
@@ -222,7 +315,9 @@ function EventList({ events, label }: { events: HomeEvent[]; label: string }) {
                 <li key={person.id}>
                   <Chip>
                     {person.name}
-                    {person.role && <span className="ui-chip-role">, {person.role}</span>}
+                    {person.role && (
+                      <span className="ui-chip-role">, {EVENT_ROLE_LABELS[person.role]}</span>
+                    )}
                   </Chip>
                 </li>
               ))}
@@ -244,9 +339,24 @@ const waitingKey = (item: HomeWaitingItem) =>
     ? `link-${item.link.id}`
     : item.kind === 'enquiry-follow-up'
       ? `enquiry-${item.enquiry.id}`
-      : `event-${item.event.id}`;
+      : item.kind === 'delivery-due'
+        ? `delivery-${item.project.id}`
+        : `event-${item.event.id}`;
 
 function WaitingLine({ item, today }: { item: HomeWaitingItem; today: string }) {
+  if (item.kind === 'delivery-due') {
+    return (
+      <li>
+        <Link className="text-link" to={`/projects/${item.project.id}`}>
+          {item.project.name}
+        </Link>
+        <span className="crm-k">
+          Photos were due {formatCalendarDay(item.project.deliveryDueDate)}.{' '}
+          {DELIVERY_STATUS_LABELS[item.project.deliveryStatus]}, not delivered yet.
+        </span>
+      </li>
+    );
+  }
   if (item.kind === 'link-expiring') {
     return (
       <li>
@@ -261,15 +371,19 @@ function WaitingLine({ item, today }: { item: HomeWaitingItem; today: string }) 
     );
   }
   if (item.kind === 'enquiry-follow-up') {
-    const since = item.enquiry.updatedAt.slice(0, 10);
+    const since = localToday(new Date(item.enquiry.updatedAt));
+    const due = item.enquiry.followUpAt;
     return (
       <li>
         <Link className="text-link" to="/enquiries">
           {item.enquiry.name}
         </Link>
         <span className="crm-k">
-          {ENQUIRY_STATUS_LABELS[item.enquiry.status]}, no change since{' '}
-          {since === today ? 'today' : formatCalendarDay(since)}. Follow up.
+          {ENQUIRY_STATUS_LABELS[item.enquiry.status]},{' '}
+          {due
+            ? `call back ${due === today ? 'today' : `since ${formatCalendarDay(due)}`}`
+            : `no change since ${since === today ? 'today' : formatCalendarDay(since)}`}
+          . Follow up.
         </span>
       </li>
     );
@@ -280,7 +394,7 @@ function WaitingLine({ item, today }: { item: HomeWaitingItem; today: string }) 
         {item.event.name}
       </Link>
       <span className="crm-k">
-        {item.project.name}, {formatEventDays(item.event.date, item.event.days)}. Over, and no
+        {item.project.name}, {formatEventDays(item.event.dateFrom, item.event.dateTo)}. Over, and no
         photos are under it yet.
       </span>
     </li>

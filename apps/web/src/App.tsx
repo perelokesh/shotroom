@@ -1,78 +1,71 @@
-import { readinessSchema, type MeResponse, type Readiness } from '@shotroom/shared';
+import { NAV, readinessSchema, type MeResponse, type Readiness } from '@shotroom/shared';
 import { PRODUCT_NAME } from '@shotroom/shared/brand';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Route, Routes } from 'react-router';
 import { getMe, signOut } from './auth/api';
 import { AuthForm } from './auth/AuthForm';
 import { StudioForm } from './auth/StudioForm';
 import { ActivityPage } from './activity/ActivityPage';
+import { ConfirmDealPage } from './crm/ConfirmDealForm';
 import { EnquiriesPage } from './crm/EnquiriesPage';
 import { HomePage } from './home/HomePage';
 import { EventForm } from './crm/EventForm';
 import { EventPage } from './crm/EventPage';
+import { ClientPage, ClientsPage } from './crm/ClientsPage';
 import { ProjectPage } from './crm/ProjectPage';
 import { ProjectsPage } from './crm/ProjectsPage';
-import { TeamPage } from './crm/TeamPage';
-import { ClientsPage } from './shares/ClientsPage';
+import { TeamPage, TeamPersonPage } from './crm/TeamPage';
 import { LinksPage } from './shares/LinksPage';
 import { SettingsPage } from './studio/SettingsPage';
 import { PoweredBy, StudioMark, accentStyle } from './studio/StudioBrand';
+import { BottomBar } from './ui/BottomBar';
+import { ButtonLink } from './ui/Button';
 import { SideNav, type SideNavItem } from './ui/SideNav';
-import { UploadPanel } from './upload/UploadPanel';
 
-/** The side bar: Home, the CRM, then the photo screens that were there before. */
-const STUDIO_NAV: readonly SideNavItem[] = [
-  {
-    to: '/',
-    label: 'Home',
-    end: true,
-    icon: <NavIcon d="M3 11l9-7 9 7M5 9.5V20h14V9.5M10 20v-6h4v6" />,
-  },
-  {
-    to: '/enquiries',
-    label: 'Enquiries',
-    icon: <NavIcon d="M3 13h4l2 3h6l2-3h4M5 5h14l2 8v6H3v-6z" />,
-  },
-  { to: '/projects', label: 'Projects', icon: <NavIcon d="M3 6h6l2 2h10v11H3z" /> },
-  {
-    to: '/activity',
-    label: 'Activity',
-    icon: <NavIcon d="M3 12h4l3-8 4 16 3-8h4" />,
-  },
-  {
-    to: '/team',
-    label: 'Team',
-    icon: (
-      <NavIcon d="M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 20a6 6 0 0 1 12 0M16 5a3 3 0 0 1 0 6M21 20a6 6 0 0 0-4-5.6" />
-    ),
-  },
-  {
-    to: '/photos',
-    label: 'All photos',
-    icon: <NavIcon d="M3 4h18v16H3zM21 16l-5-5-8 8M9 8a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" />,
-  },
-  {
-    to: '/links',
-    label: 'Share links',
-    icon: (
-      <NavIcon d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" />
-    ),
-  },
-  {
-    to: '/clients',
-    label: 'Clients',
-    icon: <NavIcon d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0" />,
-  },
-];
-
-/** For the owner only: the studio's name, logo and colour. */
-const SETTINGS_NAV: SideNavItem = {
-  to: '/settings',
-  label: 'Studio settings',
-  icon: (
+const ICONS = {
+  home: <NavIcon d="M3 11l9-7 9 7M5 9.5V20h14V9.5M10 20v-6h4v6" />,
+  enquiries: <NavIcon d="M3 13h4l2 3h6l2-3h4M5 5h14l2 8v6H3v-6z" />,
+  projects: <NavIcon d="M3 6h6l2 2h10v11H3z" />,
+  clients: <NavIcon d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0" />,
+  team: (
+    <NavIcon d="M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 20a6 6 0 0 1 12 0M16 5a3 3 0 0 1 0 6M21 20a6 6 0 0 0-4-5.6" />
+  ),
+  settings: (
     <NavIcon d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
   ),
 };
+
+const item = (key: keyof typeof ICONS, to: string, end?: boolean): SideNavItem => ({
+  to,
+  label: NAV[key],
+  icon: ICONS[key],
+  end,
+});
+
+/**
+ * Six places for everyone in the studio. Settings is read-only for members. Photos live inside each
+ * project (there is no studio-wide photo page); All galleries and Activity are reached from the
+ * project hub and Home.
+ */
+const STUDIO_NAV: readonly SideNavItem[] = [
+  item('home', '/', true),
+  item('enquiries', '/enquiries'),
+  item('projects', '/projects'),
+  item('clients', '/clients'),
+  item('team', '/team'),
+  item('settings', '/settings'),
+];
+/** The phone's bottom bar: four places and More (Clients, Settings, Sign out). */
+const BOTTOM_NAV: readonly SideNavItem[] = [
+  item('home', '/', true),
+  item('enquiries', '/enquiries'),
+  item('projects', '/projects'),
+  item('team', '/team'),
+];
+const MORE_NAV: readonly SideNavItem[] = [
+  item('clients', '/clients'),
+  item('settings', '/settings'),
+];
 
 function NavIcon({ d }: { d: string }) {
   return (
@@ -150,10 +143,6 @@ export function App() {
   useEffect(() => {
     document.title = studio ? studio.displayName : PRODUCT_NAME;
   }, [studio]);
-  const nav = useMemo(
-    () => (studio?.role === 'OWNER' ? [...STUDIO_NAV, SETTINGS_NAV] : STUDIO_NAV),
-    [studio?.role],
-  );
 
   async function leave() {
     await signOut().catch(() => {});
@@ -164,11 +153,12 @@ export function App() {
   if (session.kind === 'signed-in' && session.me.studio) {
     const { me } = session;
     const myStudio = session.me.studio;
+    const isOwner = myStudio.role === 'OWNER';
     return (
       <div className="studio-shell" style={accentStyle(myStudio.accentColor)}>
         <SideNav
           label="Studio"
-          items={nav}
+          items={STUDIO_NAV}
           header={
             <div className="sidenav-brand">
               <StudioMark name={myStudio.displayName} logoUrl={myStudio.logoUrl} />
@@ -184,22 +174,37 @@ export function App() {
             </div>
           }
         />
+        <BottomBar
+          label="Studio places"
+          items={BOTTOM_NAV}
+          moreItems={MORE_NAV}
+          moreLabel={NAV.more}
+          more={
+            <button className="quiet" onClick={() => void leave()}>
+              Sign out
+            </button>
+          }
+        />
         <main className="studio-main">
           <Health state={health} />
           <Routes>
             <Route path="/" element={<HomePage onSessionEnded={endSession} />} />
-            <Route path="/photos" element={<UploadPanel onSessionEnded={endSession} />} />
             <Route path="/links" element={<LinksPage onSessionEnded={endSession} />} />
             <Route path="/clients" element={<ClientsPage onSessionEnded={endSession} />} />
+            <Route path="/clients/:clientId" element={<ClientPage onSessionEnded={endSession} />} />
             <Route path="/enquiries" element={<EnquiriesPage onSessionEnded={endSession} />} />
+            <Route
+              path="/enquiries/:enquiryId/confirm"
+              element={<ConfirmDealPage onSessionEnded={endSession} />}
+            />
             <Route path="/projects" element={<ProjectsPage onSessionEnded={endSession} />} />
             <Route
               path="/projects/:projectId"
-              element={<ProjectPage onSessionEnded={endSession} />}
+              element={<ProjectPage onSessionEnded={endSession} isOwner={isOwner} />}
             />
             <Route
-              path="/projects/:projectId/photos"
-              element={<ProjectPage onSessionEnded={endSession} tab="photos" />}
+              path="/projects/:projectId/:tab"
+              element={<ProjectPage onSessionEnded={endSession} isOwner={isOwner} />}
             />
             <Route
               path="/projects/:projectId/events/new"
@@ -209,19 +214,30 @@ export function App() {
               path="/projects/:projectId/events/:eventId"
               element={<EventPage onSessionEnded={endSession} />}
             />
+            <Route
+              path="/projects/:projectId/events/:eventId/edit"
+              element={<EventForm onSessionEnded={endSession} />}
+            />
             <Route path="/activity" element={<ActivityPage onSessionEnded={endSession} />} />
-            <Route path="/team" element={<TeamPage onSessionEnded={endSession} />} />
+            <Route
+              path="/team"
+              element={<TeamPage onSessionEnded={endSession} isOwner={isOwner} />}
+            />
+            <Route
+              path="/team/:personId"
+              element={<TeamPersonPage onSessionEnded={endSession} isOwner={isOwner} />}
+            />
             <Route
               path="/settings"
               element={
                 <SettingsPage
-                  isOwner={myStudio.role === 'OWNER'}
+                  isOwner={isOwner}
                   onSessionEnded={endSession}
                   onSaved={refreshSessionQuietly}
                 />
               }
             />
-            <Route path="*" element={<p className="muted">This page does not exist.</p>} />
+            <Route path="*" element={<NotFound />} />
           </Routes>
         </main>
       </div>
@@ -296,4 +312,19 @@ function Health({ state }: { state: HealthState }) {
 
 function Status({ ok }: { ok: boolean }) {
   return <strong className={ok ? 'good' : 'bad'}>{ok ? 'OK' : 'Not reachable'}</strong>;
+}
+
+/** An address the studio app does not have. */
+function NotFound() {
+  return (
+    <section className="crm" aria-labelledby="not-found-heading">
+      <header className="crm-header">
+        <div>
+          <h1 id="not-found-heading">Page not found</h1>
+          <p>This address does not match any page. It may have been moved or typed wrong.</p>
+        </div>
+      </header>
+      <ButtonLink to="/">Go to Home</ButtonLink>
+    </section>
+  );
 }

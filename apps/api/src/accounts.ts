@@ -28,7 +28,11 @@ export interface AuthPort {
 }
 
 /** A studio as the database has it: the logo is a storage key, signed only when a page needs it. */
-export type StudioRecord = Omit<Studio, 'logoUrl'> & { logoKey: string | null };
+export type StudioRecord = Omit<Studio, 'logoUrl'> & {
+  logoKey: string | null;
+  /** The signed-in person's Membership id: who did it, on the rows they write (createdById). */
+  memberId: string;
+};
 
 /** Studios and who belongs to them. */
 export interface StudioRepo {
@@ -85,6 +89,7 @@ export function createPrismaStudioRepo(prisma: Db): StudioRepo {
         id: company.id,
         name: company.name,
         role: membership.role,
+        memberId: membership.id,
         slug: company.slug,
         displayName: company.profile?.displayName ?? company.name,
         logoKey: company.profile?.logoKey ?? null,
@@ -115,10 +120,12 @@ export function createPrismaStudioRepo(prisma: Db): StudioRepo {
         await tx.studioProfile.create({
           data: { companyId: company.id, displayName: name, contactEmail: owner?.email ?? null },
         });
-        await tx.membership.create({
+        const membership = await tx.membership.create({
           data: { userId, companyId: company.id, role: 'OWNER' },
+          select: { id: true },
         });
         return {
+          memberId: membership.id,
           id: company.id,
           name: company.name,
           role: 'OWNER' as const,
@@ -141,7 +148,7 @@ export interface AccountDeps {
 
 /** The studio as the browser gets it: the logo key becomes a signed address. */
 export async function toStudio(record: StudioRecord, deps: AccountDeps): Promise<Studio> {
-  const { logoKey, ...studio } = record;
+  const { logoKey, memberId: _, ...studio } = record;
   return {
     ...studio,
     logoUrl: logoKey && deps.signLogo ? await deps.signLogo(logoKey) : null,
@@ -155,7 +162,13 @@ export type StudioGuard = (request: FastifyRequest, reply: FastifyReply) => Prom
 export type MemberGuard = (
   request: FastifyRequest,
   reply: FastifyReply,
-) => Promise<{ companyId: string; userId: string; role: Studio['role'] } | null>;
+) => Promise<{
+  companyId: string;
+  userId: string;
+  /** Their Membership id, for actor fields (createdById, updatedById). */
+  memberId: string;
+  role: Studio['role'];
+} | null>;
 
 export const OWNER_ONLY = 'Only the studio owner can do this.';
 
@@ -187,7 +200,12 @@ export function createMemberGuard(deps: AccountDeps): MemberGuard {
       void fail(reply, 403, 'Create your studio first.');
       return null;
     }
-    return { companyId: studio.id, userId: session.userId, role: studio.role };
+    return {
+      companyId: studio.id,
+      userId: session.userId,
+      memberId: studio.memberId,
+      role: studio.role,
+    };
   };
 }
 

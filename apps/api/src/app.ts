@@ -17,7 +17,9 @@ import {
   registerStudioShareRoutes,
   type ShareDeps,
 } from './share-routes';
+import { registerClientRoutes, type ClientRepo } from './clients';
 import { registerEnquiryRoutes, type EnquiryRepo } from './enquiries';
+import type { IdempotencyStore } from './idempotency';
 import { registerEventRoutes, type EventRepo } from './events';
 import { registerHomeRoutes, type HomeRepo } from './home';
 import { fail } from './http';
@@ -26,12 +28,16 @@ import { registerStudioProfileRoutes, type StudioProfileDeps } from './studio-pr
 import { registerTeamRoutes, type TeamRepo } from './team';
 import { registerUploadRoutes, type UploadDeps } from './uploads';
 
-/** The studio's CRM: enquiries, projects, their events, and the team. */
+/** The studio's CRM: enquiries, clients, projects, their events, and the team. */
 export interface CrmDeps {
   enquiries: EnquiryRepo;
   projects: ProjectRepo;
   events: EventRepo;
   team: TeamRepo;
+  /** One client and changing their details. Left out in tests that are not about clients. */
+  clients?: ClientRepo;
+  /** Keeps the answers of Confirm deal, New project and the instalment plan (Idempotency-Key). */
+  idempotency?: IdempotencyStore;
 }
 
 export interface AppDeps {
@@ -205,8 +211,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   if (deps.crm) {
     if (!deps.accounts) throw new Error('CRM routes need login: pass `accounts` as well.');
     const member = createMemberGuard(deps.accounts);
-    registerEnquiryRoutes(app, deps.crm.enquiries, member);
-    registerProjectRoutes(app, deps.crm.projects, member, ownerOnly(member));
+    registerEnquiryRoutes(app, deps.crm.enquiries, member, deps.crm.idempotency);
+    registerProjectRoutes(app, deps.crm.projects, member, ownerOnly(member), deps.crm.idempotency);
+    if (deps.crm.clients) registerClientRoutes(app, deps.crm.clients, member);
     registerEventRoutes(app, deps.crm.events, member);
     registerTeamRoutes(app, deps.crm.team, member, ownerOnly(member));
   }

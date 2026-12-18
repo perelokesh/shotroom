@@ -136,13 +136,6 @@ export async function fetchClients(signal?: AbortSignal): Promise<ClientSummary[
 /** Asks once for a file. A copy that does not exist yet answers PREPARING. */
 export type AskForDownload = (quality: DownloadQuality) => Promise<DownloadResponse>;
 
-export function studioDownload(imageId: string, fetchApi?: typeof fetch): AskForDownload {
-  return (quality) =>
-    requestJson(downloadResponseSchema, `/images/${imageId}/download?quality=${quality}`, {
-      fetchApi,
-    });
-}
-
 export function clientDownload(
   token: GalleryKey,
   imageId: string,

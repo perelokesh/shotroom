@@ -108,7 +108,7 @@ export function SettingsPage({
   if (!draft || !profile) {
     return (
       <section className="crm" aria-labelledby="settings-heading">
-        <h1 id="settings-heading">Studio settings</h1>
+        <h1 id="settings-heading">Settings</h1>
         {error ? (
           <p role="alert" className="crm-error">
             {error}
@@ -192,7 +192,7 @@ export function SettingsPage({
     <section className="crm" aria-labelledby="settings-heading">
       <header className="crm-header">
         <div>
-          <h1 id="settings-heading">Studio settings</h1>
+          <h1 id="settings-heading">Settings</h1>
           <p>
             How your studio appears to clients: on galleries at <code>/g/{profile.slug}</code>, in
             emails, and in this header.

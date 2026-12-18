@@ -3,16 +3,18 @@
 // and the newest activity. Every list is the studio's own, and holds at most HOME_SECTION_LIMIT.
 import type { Db, Prisma } from '@shotroom/db';
 import {
-  EVENT_MAX_DAYS,
   HOME_FOLLOW_UP_DAYS,
   HOME_LINK_EXPIRY_DAYS,
   HOME_SECTION_LIMIT,
   HOME_UPCOMING_DAYS,
-  eventDays,
+  SETUP_STEPS,
+  addCalendarDays,
   eventsOverlap,
   homeQuerySchema,
+  istToday,
   type HomeEvent,
   type HomeResponse,
+  type HomeSetup,
   type HomeWaitingItem,
 } from '@shotroom/shared';
 import type { FastifyInstance, FastifyReply } from 'fastify';
@@ -22,22 +24,21 @@ import { fromDay, toDay } from './crm-common';
 import { fail } from './http';
 
 export interface HomeRepo {
-  /** The studio's Home for the calendar day `today` ("2027-02-14"), at the moment `now`. */
+  /** The studio's Home for the IST calendar day `today` ("2027-02-14"), at the moment `now`. */
   home(companyId: string, today: string, now: Date): Promise<HomeResponse>;
 }
 
 /** "2027-02-14" moved by a number of days. */
-export function addDays(day: string, days: number): string {
-  const date = new Date(`${day}T00:00:00.000Z`);
-  date.setUTCDate(date.getUTCDate() + days);
-  return date.toISOString().slice(0, 10);
-}
+export const addDays = addCalendarDays;
 
-/** The day the request asked for, if it is within one day of the server's; else undefined. */
+/**
+ * The day to show: the one asked for if it is within one day of today in India, else undefined.
+ * Nothing asked: today in India.
+ */
 export function homeDay(asked: string | undefined, now: Date): string | undefined {
-  const server = now.toISOString().slice(0, 10);
-  if (asked === undefined) return server;
-  return asked >= addDays(server, -1) && asked <= addDays(server, 1) ? asked : undefined;
+  const today = istToday(now);
+  if (asked === undefined) return today;
+  return asked >= addDays(today, -1) && asked <= addDays(today, 1) ? asked : undefined;
 }
 
 /** An event with a date, as Home reads it before clashes are added. */
@@ -50,16 +51,13 @@ export type DatedEvent = Omit<HomeEvent, 'clashes'>;
 export function splitEvents<T extends DatedEvent>(events: T[], today: string) {
   const tomorrow = addDays(today, 1);
   const last = addDays(today, HOME_UPCOMING_DAYS);
-  const window = { date: tomorrow, days: 1 };
   const soonest = (a: T, b: T) =>
-    a.date.localeCompare(b.date) ||
+    a.dateFrom.localeCompare(b.dateFrom) ||
     (a.startTime ?? '99:99').localeCompare(b.startTime ?? '99:99') ||
     a.name.localeCompare(b.name);
-  const isTomorrow = (event: T) => eventsOverlap(event, window);
-  const isUpcoming = (event: T) => {
-    const days = eventDays(event);
-    return days !== null && days[1] >= today && days[0] <= last && !isTomorrow(event);
-  };
+  const isTomorrow = (event: T) => eventsOverlap(event, { dateFrom: tomorrow, dateTo: tomorrow });
+  const isUpcoming = (event: T) =>
+    event.dateTo >= today && event.dateFrom <= last && !isTomorrow(event);
   return {
     tomorrow: events.filter(isTomorrow).sort(soonest),
     upcoming: events.filter(isUpcoming).sort(soonest),
@@ -67,20 +65,16 @@ export function splitEvents<T extends DatedEvent>(events: T[], today: string) {
 }
 
 /** Whether the event's last day is before `today`. */
-export function isOver(event: { date: string; days: number }, today: string): boolean {
-  return addDays(event.date, event.days - 1) < today;
+export function isOver(event: { dateTo: string }, today: string): boolean {
+  return event.dateTo < today;
 }
 
 /**
- * The work waiting, most pressing first: links about to end (soonest first), then enquiries
- * waiting longest for a reply, then events over without photos (latest first).
+ * The work waiting, most pressing first: deliveries past due, links about to end (soonest first),
+ * enquiries waiting longest for a reply, then events over without photos (latest first).
  */
-export function orderWaiting(
-  links: HomeWaitingItem[],
-  enquiries: HomeWaitingItem[],
-  events: HomeWaitingItem[],
-): HomeWaitingItem[] {
-  return [...links, ...enquiries, ...events].slice(0, HOME_SECTION_LIMIT);
+export function orderWaiting(...groups: HomeWaitingItem[][]): HomeWaitingItem[] {
+  return groups.flat().slice(0, HOME_SECTION_LIMIT);
 }
 
 const place = { select: { id: true, name: true } } as const;
@@ -88,10 +82,10 @@ const place = { select: { id: true, name: true } } as const;
 const EVENT_SELECT = {
   id: true,
   name: true,
-  date: true,
-  days: true,
+  dateFrom: true,
+  dateTo: true,
   startTime: true,
-  location: true,
+  venue: true,
   project: place,
   photographers: {
     select: { role: true, photographer: place },
@@ -99,26 +93,25 @@ const EVENT_SELECT = {
   },
 } satisfies Prisma.EventSelect;
 
-const OPEN_ENQUIRY = ['NEW', 'CONTACTED', 'QUOTED'] as const;
+const OPEN_ENQUIRY = ['NEW', 'TALKING'] as const;
 
 export function createPrismaHomeRepo(prisma: Db): HomeRepo {
   return {
     async home(companyId, today, now) {
-      const live = { deletedAt: null, project: { deletedAt: null } } as const;
+      const live = { deletedAt: null, status: 'SCHEDULED', project: { deletedAt: null } } as const;
+      const day = (value: string) => fromDay(value)!;
       const lastUpcoming = addDays(today, HOME_UPCOMING_DAYS);
-      // An event that started up to EVENT_MAX_DAYS - 1 days ago may still be running today.
-      const earliest = addDays(today, -(EVENT_MAX_DAYS - 1));
       const followUpBefore = new Date(now.getTime() - HOME_FOLLOW_UP_DAYS * 86_400_000);
       const linksUntil = new Date(now.getTime() + HOME_LINK_EXPIRY_DAYS * 86_400_000);
-      const noPhotos = { images: { none: { deletedAt: null } } } as const;
-      // Over for certain: even an event of EVENT_MAX_DAYS that started then has ended by today.
-      const surelyOver = fromDay(addDays(today, -EVENT_MAX_DAYS))!;
 
       const enquiryWhere = {
         companyId,
         deletedAt: null,
         status: { in: [...OPEN_ENQUIRY] },
-        updatedAt: { lt: followUpBefore },
+        OR: [
+          { followUpAt: { lte: day(today) } },
+          { followUpAt: null, updatedAt: { lt: followUpBefore } },
+        ],
       } satisfies Prisma.EnquiryWhereInput;
       const linkWhere = {
         companyId,
@@ -126,55 +119,58 @@ export function createPrismaHomeRepo(prisma: Db): HomeRepo {
         expiresAt: { gt: now, lte: linksUntil },
         project: { deletedAt: null },
       } satisfies Prisma.ShareLinkWhereInput;
-      const oldEventWhere = {
+      const overWhere = {
         companyId,
         ...live,
-        ...noPhotos,
-        date: { lte: surelyOver },
+        images: { none: { deletedAt: null } },
+        dateTo: { lt: day(today) },
       } satisfies Prisma.EventWhereInput;
+      const dueWhere = {
+        companyId,
+        deletedAt: null,
+        status: 'CONFIRMED',
+        deliveryStatus: { not: 'DELIVERED' },
+        deliveryDueDate: { lt: day(today) },
+      } satisfies Prisma.ProjectWhereInput;
 
       const [
         near,
-        recentWithoutPhotos,
-        oldWithoutPhotos,
-        oldWithoutPhotosCount,
+        over,
+        overCount,
         enquiries,
         enquiryCount,
         links,
         linkCount,
+        due,
+        dueCount,
         activityRows,
         activityCount,
+        setup,
       ] = await Promise.all([
         prisma.event.findMany({
           where: {
             companyId,
             ...live,
-            date: { gte: fromDay(earliest)!, lte: fromDay(lastUpcoming)! },
+            dateTo: { gte: day(today) },
+            dateFrom: { lte: day(lastUpcoming) },
           },
           select: EVENT_SELECT,
         }),
-        // Started in the last EVENT_MAX_DAYS days: whether it is over depends on its length.
         prisma.event.findMany({
-          where: {
-            companyId,
-            ...live,
-            ...noPhotos,
-            date: { gt: surelyOver, lt: fromDay(today)! },
-          },
-          select: { id: true, name: true, date: true, days: true, project: place },
-          orderBy: [{ date: 'desc' }, { name: 'asc' }],
-        }),
-        prisma.event.findMany({
-          where: oldEventWhere,
-          select: { id: true, name: true, date: true, days: true, project: place },
-          orderBy: [{ date: 'desc' }, { name: 'asc' }],
+          where: overWhere,
+          select: { id: true, name: true, dateFrom: true, dateTo: true, project: place },
+          orderBy: [{ dateTo: 'desc' }, { name: 'asc' }],
           take: HOME_SECTION_LIMIT,
         }),
-        prisma.event.count({ where: oldEventWhere }),
+        prisma.event.count({ where: overWhere }),
         prisma.enquiry.findMany({
           where: enquiryWhere,
-          select: { id: true, name: true, status: true, updatedAt: true },
-          orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
+          select: { id: true, name: true, status: true, followUpAt: true, updatedAt: true },
+          orderBy: [
+            { followUpAt: { sort: 'asc', nulls: 'last' } },
+            { updatedAt: 'asc' },
+            { id: 'asc' },
+          ],
           take: HOME_SECTION_LIMIT,
         }),
         prisma.enquiry.count({ where: enquiryWhere }),
@@ -185,6 +181,13 @@ export function createPrismaHomeRepo(prisma: Db): HomeRepo {
           take: HOME_SECTION_LIMIT,
         }),
         prisma.shareLink.count({ where: linkWhere }),
+        prisma.project.findMany({
+          where: dueWhere,
+          select: { id: true, name: true, deliveryDueDate: true, deliveryStatus: true },
+          orderBy: [{ deliveryDueDate: 'asc' }, { id: 'asc' }],
+          take: HOME_SECTION_LIMIT,
+        }),
+        prisma.project.count({ where: dueWhere }),
         prisma.activityEvent.findMany({
           where: { companyId },
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -192,15 +195,16 @@ export function createPrismaHomeRepo(prisma: Db): HomeRepo {
           select: ACTIVITY_SELECT,
         }),
         prisma.activityEvent.count({ where: { companyId } }),
+        setupOf(prisma, companyId),
       ]);
 
       const dated: DatedEvent[] = near.map((event) => ({
         id: event.id,
         name: event.name,
-        date: toDay(event.date)!,
-        days: event.days,
+        dateFrom: toDay(event.dateFrom)!,
+        dateTo: toDay(event.dateTo)!,
         startTime: event.startTime,
-        location: event.location,
+        venue: event.venue,
         project: event.project,
         photographers: event.photographers.map(({ role, photographer }) => ({
           ...photographer,
@@ -214,21 +218,27 @@ export function createPrismaHomeRepo(prisma: Db): HomeRepo {
       ];
       const withClashes = await addClashes(prisma, companyId, shown);
 
-      const recentOver = recentWithoutPhotos
-        .map((event) => ({ ...event, date: toDay(event.date)! }))
-        .filter((event) => isOver(event, today));
-      const eventItems: HomeWaitingItem[] = [
-        ...recentOver,
-        ...oldWithoutPhotos.map((event) => ({ ...event, date: toDay(event.date)! })),
-      ]
-        .slice(0, HOME_SECTION_LIMIT)
-        .map(({ project, ...event }) => ({ kind: 'event-without-photos', event, project }));
+      const dueItems: HomeWaitingItem[] = due.map((project) => ({
+        kind: 'delivery-due',
+        project: {
+          id: project.id,
+          name: project.name,
+          deliveryDueDate: toDay(project.deliveryDueDate)!,
+          deliveryStatus: project.deliveryStatus as 'AWAITING_EVENT' | 'PHOTOS_IN' | 'GALLERY_SENT',
+        },
+      }));
+      const eventItems: HomeWaitingItem[] = over.map(({ project, dateFrom, dateTo, ...event }) => ({
+        kind: 'event-without-photos',
+        event: { ...event, dateFrom: toDay(dateFrom)!, dateTo: toDay(dateTo)! },
+        project,
+      }));
       const enquiryItems: HomeWaitingItem[] = enquiries.map((enquiry) => ({
         kind: 'enquiry-follow-up',
         enquiry: {
           id: enquiry.id,
           name: enquiry.name,
           status: enquiry.status as (typeof OPEN_ENQUIRY)[number],
+          followUpAt: toDay(enquiry.followUpAt),
           updatedAt: enquiry.updatedAt.toISOString(),
         },
       }));
@@ -250,9 +260,10 @@ export function createPrismaHomeRepo(prisma: Db): HomeRepo {
           items: withClashes.slice(Math.min(tomorrow.length, HOME_SECTION_LIMIT)),
         },
         waiting: {
-          count: recentOver.length + oldWithoutPhotosCount + enquiryCount + linkCount,
-          items: orderWaiting(linkItems, enquiryItems, eventItems),
+          count: dueCount + linkCount + enquiryCount + overCount,
+          items: orderWaiting(dueItems, linkItems, enquiryItems, eventItems),
         },
+        setup,
         activity: {
           count: activityCount,
           items: activityRows.map(toActivityItem).filter((item) => item !== null),
@@ -262,9 +273,41 @@ export function createPrismaHomeRepo(prisma: Db): HomeRepo {
   };
 }
 
+/** Which of the first five things the studio has done. */
+async function setupOf(prisma: Db, companyId: string): Promise<HomeSetup> {
+  const [profile, person, enquiry, photo, link] = await Promise.all([
+    prisma.studioProfile.findFirst({
+      where: {
+        companyId,
+        OR: [
+          { logoKey: { not: null } },
+          { tagline: { not: null } },
+          { accentColor: { not: null } },
+        ],
+      },
+      select: { companyId: true },
+    }),
+    prisma.photographer.findFirst({ where: { companyId, deletedAt: null }, select: { id: true } }),
+    prisma.enquiry.findFirst({ where: { companyId, deletedAt: null }, select: { id: true } }),
+    prisma.image.findFirst({
+      where: {
+        companyId,
+        deletedAt: null,
+        status: 'UPLOADED',
+        project: { isImported: false, deletedAt: null },
+      },
+      select: { id: true },
+    }),
+    prisma.shareLink.findFirst({ where: { companyId }, select: { id: true } }),
+  ]);
+  const done = { profile, team: person, enquiry, photos: photo, gallery: link };
+  const steps = SETUP_STEPS.map((step) => ({ step, done: done[step] !== null }));
+  return { done: steps.every((item) => item.done), steps };
+}
+
 /**
- * For each event shown, the other live events of the studio its photographers are on the same
- * day. One query for all of them: every booking of those people that could overlap any shown day.
+ * For each event shown, the other scheduled events of the studio its photographers are on, on a
+ * shared day. One query for all of them.
  */
 async function addClashes(
   prisma: Db,
@@ -273,22 +316,29 @@ async function addClashes(
 ): Promise<HomeEvent[]> {
   const people = [...new Set(events.flatMap((event) => event.photographers.map((p) => p.id)))];
   if (people.length === 0) return events.map((event) => ({ ...event, clashes: [] }));
-  const ranges = events.map((event) => eventDays(event)!);
-  const first = ranges.reduce((min, [start]) => (start < min ? start : min), ranges[0]![0]);
-  const last = ranges.reduce((max, [, end]) => (end > max ? end : max), ranges[0]![1]);
+  const first = events.reduce(
+    (min, event) => (event.dateFrom < min ? event.dateFrom : min),
+    events[0]!.dateFrom,
+  );
+  const last = events.reduce(
+    (max, event) => (event.dateTo > max ? event.dateTo : max),
+    events[0]!.dateTo,
+  );
   const bookings = await prisma.eventPhotographer.findMany({
     where: {
       companyId,
       photographerId: { in: people },
       event: {
         deletedAt: null,
+        status: 'SCHEDULED',
         project: { deletedAt: null },
-        date: { gte: fromDay(addDays(first, -(EVENT_MAX_DAYS - 1)))!, lte: fromDay(last)! },
+        dateFrom: { lte: fromDay(last)! },
+        dateTo: { gte: fromDay(first)! },
       },
     },
     select: {
       photographer: place,
-      event: { select: { id: true, name: true, date: true, days: true, project: place } },
+      event: { select: { id: true, name: true, dateFrom: true, dateTo: true, project: place } },
     },
   });
   return events.map((event) => {
@@ -298,7 +348,7 @@ async function addClashes(
         ({ photographer, event: other }) =>
           other.id !== event.id &&
           crew.has(photographer.id) &&
-          eventsOverlap(event, { date: toDay(other.date), days: other.days }),
+          eventsOverlap(event, { dateFrom: toDay(other.dateFrom), dateTo: toDay(other.dateTo) }),
       )
       .map(({ photographer, event: other }) => ({
         photographer,

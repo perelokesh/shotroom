@@ -5,7 +5,7 @@ import {
   type LibraryView,
   type UploadImageKind,
 } from '@shotroom/shared';
-import { recordActivity, uploadBatchKey } from './activity';
+import { advanceDelivery, recordActivity, uploadBatchKey } from './activity';
 
 export type ImageStatus = 'UPLOADING' | 'UPLOADED' | 'FAILED';
 
@@ -305,7 +305,7 @@ export function createPrismaImageRepo(prisma: Db): ImageRepo {
     },
 
     async finishUpload(companyId, imageId, status, activity) {
-      if (status === 'UPLOADED' && activity) {
+      if (status === 'UPLOADED') {
         await prisma.$transaction(async (tx) => {
           const [image] = await tx.image.updateManyAndReturn({
             where: { id: imageId, companyId },
@@ -317,14 +317,19 @@ export function createPrismaImageRepo(prisma: Db): ImageRepo {
             data: { uploadId: null },
           });
           if (!image) return;
-          await recordActivity(tx, {
-            kind: 'photos.uploaded',
-            companyId,
-            projectId: image.projectId,
-            actor: activity.actorUserId ? { userId: activity.actorUserId } : null,
-            payload: {},
-            groupKey: activity.batchId ? uploadBatchKey(activity.batchId, image.projectId) : null,
-          });
+          const actor = activity?.actorUserId ? { userId: activity.actorUserId } : null;
+          if (activity) {
+            await recordActivity(tx, {
+              kind: 'photos.uploaded',
+              companyId,
+              projectId: image.projectId,
+              actor,
+              payload: {},
+              groupKey: activity.batchId ? uploadBatchKey(activity.batchId, image.projectId) : null,
+            });
+          }
+          // The photos are in.
+          await advanceDelivery(tx, companyId, image.projectId, 'PHOTOS_IN', actor);
         });
         return;
       }

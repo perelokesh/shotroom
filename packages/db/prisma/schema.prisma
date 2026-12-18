@@ -60,6 +60,8 @@ model Company {
   photographers      Photographer[]
   eventPhotographers EventPhotographer[]
   activityEvents     ActivityEvent[]
+  instalments        Instalment[]
+  idempotencyKeys    IdempotencyKey[]
   profile            StudioProfile?
 }
 
@@ -344,18 +346,26 @@ model ImageTag {
 /// A person a studio shares photos with. Clients have no account: they give their name (and, if they
 /// like, an email) in a gallery, the first time they like or download. This is the start of the CRM.
 model Client {
-  id        String          @id @default(uuid(7))
-  companyId String
-  company   Company         @relation(fields: [companyId], references: [id])
-  name      String
+  id          String          @id @default(uuid(7))
+  companyId   String
+  company     Company         @relation(fields: [companyId], references: [id])
+  name        String
   /// Optional. Two visitors who give the same email are the same client.
-  email     String?
-  /// Copied from the enquiry when a deal is confirmed. Never logged in full.
-  phone     String?
-  createdAt DateTime        @default(now())
-  updatedAt DateTime        @updatedAt
-  visitors  ClientVisitor[]
-  projects  Project[]
+  email       String?
+  /// Copied from the enquiry when a deal is confirmed. E.164 ("+919876543210"). Never logged in full.
+  phone       String?
+  notes       String?
+  /// Counts up on every change. An edit sends the version it read; a stale one is refused (409).
+  version     Int             @default(1)
+  /// The Membership ids of who made the row and who changed it last. Null: before actor fields.
+  createdById String?
+  updatedById String?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  /// Soft delete. Every query for clients must filter on deletedAt: null.
+  deletedAt   DateTime?
+  visitors    ClientVisitor[]
+  projects    Project[]
 
   @@unique([companyId, email])
   @@index([companyId])
@@ -392,111 +402,174 @@ model DownloadEvent {
   @@index([companyId, createdAt])
 }
 
-/// Where an enquiry stands. BOOKED is set only by converting it into a project.
+/// Where an enquiry stands. BOOKED is set only by converting it into a project, and is final.
+/// NOT_BOOKED needs a lostReason. The moves are in apps/api/src/state/enquiry.ts.
 enum EnquiryStatus {
   NEW
-  CONTACTED
-  QUOTED
+  TALKING
   BOOKED
-  LOST
+  NOT_BOOKED
+}
+
+/// How the enquiry reached the studio.
+enum EnquirySource {
+  MANUAL
+  REFERRAL
+  INSTAGRAM
+  OTHER
 }
 
 /// Someone asking the studio about a shoot. In MVP 1 the studio types these in itself.
 model Enquiry {
-  id        String        @id @default(uuid(7))
-  companyId String
-  company   Company       @relation(fields: [companyId], references: [id])
+  id               String        @id @default(uuid(7))
+  companyId        String
+  company          Company       @relation(fields: [companyId], references: [id])
   /// Who is asking.
-  name      String
+  name             String
   /// Stored in lower case, so converting finds the client with the same email.
-  email     String?
-  phone     String?
+  email            String?
+  phone            String?
   /// Free words, such as "Wedding" or "Newborn".
-  eventType String?
+  eventType        String?
   /// The day of the shoot, when known. A calendar day, without a time or time zone.
-  eventDate DateTime?     @db.Date
-  location  String?
+  eventDate        DateTime?     @db.Date
+  location         String?
   /// What they wrote, or the studio's notes about the call.
-  message   String?
-  status    EnquiryStatus @default(NEW)
-  createdAt DateTime      @default(now())
-  updatedAt DateTime      @updatedAt
+  message          String?
+  source           EnquirySource @default(MANUAL)
+  /// The days they asked about, in their words ("12 to 14 Feb 2027, or the week after").
+  requestedDates   String?
+  /// The price the studio quoted, in paise. One amount; no packages in MVP 1.
+  quoteAmountPaise Int?
+  /// The day to call them again (IST calendar day). Past it, Home lists the enquiry.
+  followUpAt       DateTime?     @db.Date
+  /// Why it was not booked. Required for NOT_BOOKED.
+  lostReason       String?
+  status           EnquiryStatus @default(NEW)
+  version          Int           @default(1)
+  createdById      String?
+  updatedById      String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
   /// Soft delete. Every query for enquiries must filter on deletedAt: null.
-  deletedAt DateTime?
+  deletedAt        DateTime?
 
+  /// The project it was converted into (convertedProjectId in the API). Project.enquiryId is the key.
   project Project?
 
   @@index([companyId, status])
   @@index([companyId, eventDate])
+  @@index([companyId, followUpAt])
   @@index([companyId, createdAt])
 }
 
+/// The project as a booking. COMPLETED only from CONFIRMED, by the owner, once delivered.
+/// CANCELLED is reserved: MVP 1 has no cancellation (no UI, no route sets it).
 enum ProjectStatus {
-  /// Booked; the shoot has not happened yet.
-  PLANNED
-  /// Shot, being edited.
-  IN_PROGRESS
-  /// Photos handed over.
-  DELIVERED
+  CONFIRMED
+  COMPLETED
   CANCELLED
+}
+
+/// Where the photos of a project are. Forward only (apps/api/src/state/delivery.ts): the system
+/// moves it to PHOTOS_IN and GALLERY_SENT; the studio sets DELIVERED. Back only by the owner, with a
+/// reason.
+enum DeliveryStatus {
+  AWAITING_EVENT
+  PHOTOS_IN
+  GALLERY_SENT
+  DELIVERED
 }
 
 /// A booked job for one client: one or more events, their photos and galleries. Every photo belongs
 /// to one project.
 model Project {
-  id         String        @id @default(uuid(7))
-  companyId  String
-  company    Company       @relation(fields: [companyId], references: [id])
-  name       String
+  id              String         @id @default(uuid(7))
+  companyId       String
+  company         Company        @relation(fields: [companyId], references: [id])
+  name            String
   /// Null for a project with no client, such as "Imported photos".
-  clientId   String?
-  client     Client?       @relation(fields: [clientId], references: [id])
+  clientId        String?
+  client          Client?        @relation(fields: [clientId], references: [id])
   /// True for the "Imported photos" project made for each studio when photos started to belong to
   /// projects. It holds the photos and links from before.
-  isImported Boolean       @default(false)
+  isImported      Boolean        @default(false)
   /// The enquiry it was converted from. Unique: an enquiry becomes at most one project.
-  enquiryId  String?       @unique
-  enquiry    Enquiry?      @relation(fields: [enquiryId], references: [id])
-  status     ProjectStatus @default(PLANNED)
-  /// The main day, when known. Each event has its own day.
-  date       DateTime?     @db.Date
-  notes      String?
-  createdAt  DateTime      @default(now())
-  updatedAt  DateTime      @updatedAt
+  enquiryId       String?        @unique
+  enquiry         Enquiry?       @relation(fields: [enquiryId], references: [id])
+  status          ProjectStatus  @default(CONFIRMED)
+  deliveryStatus  DeliveryStatus @default(AWAITING_EVENT)
+  /// The day the studio promised the photos by (IST calendar day).
+  deliveryDueDate DateTime?      @db.Date
+  /// The main day, when known (IST calendar day). Each event has its own days.
+  weddingDate     DateTime?      @map("date") @db.Date
+  /// What the client pays in all, in paise. The instalments add up to it.
+  totalPaise      Int            @default(0)
+  /// The last event's last day plus 30 days (IST). Set whenever events change.
+  retainUntil     DateTime?      @db.Date
+  /// Reserved for cancellation, which MVP 1 does not have.
+  cancelledAt     DateTime?
+  notes           String?
+  version         Int            @default(1)
+  createdById     String?
+  updatedById     String?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
   /// Soft delete. Every query for projects must filter on deletedAt: null.
-  deletedAt  DateTime?
+  deletedAt       DateTime?
 
   events         Event[]
   shareLinks     ShareLink[]
   images         Image[]
   activityEvents ActivityEvent[]
+  instalments    Instalment[]
 
   @@index([companyId, status])
-  @@index([companyId, date])
+  @@index([companyId, weddingDate])
+  @@index([companyId, deliveryStatus])
   @@index([companyId, createdAt])
   @@index([clientId])
 }
 
+/// SCHEDULED until the studio cancels it. Upcoming, today and past are worked out from dateTo in
+/// IST, never stored. A cancelled event never clashes.
+enum EventStatus {
+  SCHEDULED
+  CANCELLED
+}
+
+/// Someone's part on one event.
+enum EventRole {
+  LEAD
+  SECOND_SHOOTER
+  ASSISTANT
+  OTHER
+}
+
 /// One part of a project on one day, such as the haldi or the reception.
 model Event {
-  id        String    @id @default(uuid(7))
-  companyId String
-  company   Company   @relation(fields: [companyId], references: [id])
-  projectId String
-  project   Project   @relation(fields: [projectId], references: [id])
-  name      String
-  /// A calendar day, without a time or time zone.
-  date      DateTime? @db.Date
+  id          String      @id @default(uuid(7))
+  companyId   String
+  company     Company     @relation(fields: [companyId], references: [id])
+  projectId   String
+  project     Project     @relation(fields: [projectId], references: [id])
+  name        String
+  /// The first and last day (IST calendar days, inclusive). Both null while the date is not fixed;
+  /// otherwise dateTo >= dateFrom (a CHECK in the migration).
+  dateFrom    DateTime?   @map("date") @db.Date
+  dateTo      DateTime?   @db.Date
   /// "16:30", as the studio wrote it. A wall-clock time at the venue.
-  startTime String?
-  /// How many days in a row it runs, from date. A three-day wedding is one event of 3 days.
-  days      Int       @default(1)
-  location  String?
-  notes     String?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
+  startTime   String?
+  venue       String?     @map("location")
+  notes       String?
+  status      EventStatus @default(SCHEDULED)
+  version     Int         @default(1)
+  createdById String?
+  updatedById String?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
   /// Soft delete. Every query for events must filter on deletedAt: null.
-  deletedAt DateTime?
+  deletedAt   DateTime?
 
   photographers  EventPhotographer[]
   images         Image[]
@@ -504,25 +577,30 @@ model Event {
 
   /// The target of Image's (eventId, projectId) key.
   @@unique([id, projectId])
-  @@index([companyId, date])
+  @@index([companyId, dateFrom])
   @@index([projectId])
 }
 
 /// Someone the studio sends to shoot: staff or a freelancer. They need no login. Turned off with
 /// active = false rather than deleted, so past events still show who shot them.
 model Photographer {
-  id          String   @id @default(uuid(7))
+  id          String    @id @default(uuid(7))
   companyId   String
-  company     Company  @relation(fields: [companyId], references: [id])
+  company     Company   @relation(fields: [companyId], references: [id])
   name        String
   email       String?
   phone       String?
-  /// What they do (PHOTOGRAPHER, VIDEOGRAPHER, SECOND_SHOOTER, EDITOR, DRONE). Checked by Zod in
-  /// packages/shared, so a new one needs no migration.
-  professions String[] @default([])
-  active      Boolean  @default(true)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  /// What they do (PHOTOGRAPHER, VIDEOGRAPHER, DRONE, CINEMATOGRAPHER, EDITOR), at least one.
+  /// Checked by Zod in packages/shared, so a new one needs no migration.
+  professions String[]  @default([])
+  active      Boolean   @default(true)
+  version     Int       @default(1)
+  createdById String?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  /// Soft delete. Taking someone off the team is active = false; this is for removing a mistake.
+  deletedAt   DateTime?
 
   events EventPhotographer[]
 
@@ -530,7 +608,7 @@ model Photographer {
   @@index([companyId, createdAt])
 }
 
-/// Who shoots which event, and as what ("Lead", "Second shooter", "Video").
+/// Who shoots which event, and as what (lead, second shooter, assistant). One row per pair.
 model EventPhotographer {
   eventId        String
   event          Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
@@ -538,7 +616,7 @@ model EventPhotographer {
   photographer   Photographer @relation(fields: [photographerId], references: [id])
   companyId      String
   company        Company      @relation(fields: [companyId], references: [id])
-  role           String?
+  role           EventRole?
 
   @@id([eventId, photographerId])
   @@index([photographerId])
@@ -579,4 +657,59 @@ model ActivityEvent {
   /// Filtered by project, or by kind.
   @@index([companyId, projectId, createdAt])
   @@index([companyId, kind, createdAt])
+}
+
+/// How an instalment stands. OVERDUE is not stored: dueDate before today (IST) and not PAID.
+/// The moves are in apps/api/src/state/instalment.ts.
+enum InstalmentStatus {
+  PENDING
+  PART_PAID
+  PAID
+  CANCELLED
+}
+
+/// One part of what a client pays for a project, due on a day. A project's instalments add up to
+/// its totalPaise. Payments against them come with Stage 4A.
+model Instalment {
+  id          String           @id @default(uuid(7))
+  companyId   String
+  company     Company          @relation(fields: [companyId], references: [id])
+  projectId   String
+  project     Project          @relation(fields: [projectId], references: [id])
+  /// 1, 2, 3 ... in the order of the plan.
+  number      Int
+  /// IST calendar day.
+  dueDate     DateTime         @db.Date
+  amountPaise Int
+  status      InstalmentStatus @default(PENDING)
+  paidAt      DateTime?
+  version     Int              @default(1)
+  createdById String?
+  updatedById String?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  @@unique([projectId, number])
+  @@index([companyId, dueDate])
+}
+
+/// A write the browser may send twice (Confirm deal, the instalment plan). The first answer is kept
+/// for 24 hours: the same key and body get it again; the same key with another body is refused.
+model IdempotencyKey {
+  id         String   @id @default(uuid(7))
+  companyId  String
+  company    Company  @relation(fields: [companyId], references: [id])
+  /// Which write, such as "enquiry.convert:<id>".
+  scope      String
+  /// The Idempotency-Key header the browser sent.
+  key        String
+  /// SHA-256 of the request body, as JSON.
+  bodyHash   String
+  statusCode Int
+  response   Json
+  createdAt  DateTime @default(now())
+  expiresAt  DateTime
+
+  @@unique([companyId, scope, key])
+  @@index([expiresAt])
 }

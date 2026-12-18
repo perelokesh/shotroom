@@ -162,12 +162,6 @@ export function tileGroup(tile: Tile): TileGroup {
   return 'ready';
 }
 
-export function countGroups(tiles: readonly Tile[]): Record<TileGroup | 'all', number> {
-  const counts = { all: tiles.length, ready: 0, processing: 0, attention: 0 };
-  for (const tile of tiles) counts[tileGroup(tile)]++;
-  return counts;
-}
-
 /**
  * Every photo of the library can be selected, including an upload nobody finished (deleting it frees
  * its space). A file this page is sending is cancelled from its own tile instead.

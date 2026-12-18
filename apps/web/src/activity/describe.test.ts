@@ -72,3 +72,52 @@ describe('activityTarget', () => {
     expect(activityTarget({ ...event(false), project: null })).toBeNull();
   });
 });
+
+describe('describeActivity, the newer kinds', () => {
+  it('says the CRM and gallery lines in words', () => {
+    expect(
+      describeActivity({
+        ...base,
+        kind: 'enquiry.status_changed',
+        payload: {
+          enquiryId: 'e1',
+          name: 'Meera',
+          from: 'TALKING',
+          to: 'NOT_BOOKED',
+          lostReason: 'Budget',
+        },
+      }),
+    ).toBe('Ravi moved Meera to not booked: Budget');
+    expect(
+      describeActivity({
+        ...base,
+        kind: 'event.changed',
+        payload: { name: 'Haldi', changes: ['days', 'team'] },
+      }),
+    ).toBe('Ravi changed the dates and team of Haldi');
+    expect(
+      describeActivity({
+        ...base,
+        kind: 'instalments.set',
+        payload: { count: 3, totalPaise: 30_000_000 },
+      }),
+    ).toBe('Ravi set 3 instalments adding up to ₹3,00,000');
+    expect(
+      describeActivity({
+        ...base,
+        actor: null,
+        kind: 'delivery.changed',
+        payload: { from: 'AWAITING_EVENT', to: 'PHOTOS_IN', reason: null },
+      }),
+    ).toBe('The delivery moved to photos in');
+    expect(
+      describeActivity({
+        ...base,
+        actor: null,
+        count: 3,
+        kind: 'share.opened',
+        payload: { shareLinkId: 's1', name: 'Wedding picks' },
+      }),
+    ).toBe('The client opened "Wedding picks" (3 times)');
+  });
+});

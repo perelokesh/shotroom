@@ -4,18 +4,18 @@ import { pickFiles, signUpWithStudio } from './helpers';
 
 const SAMPLE = fileURLToPath(new URL('./fixtures/e2e-sample.jpg', import.meta.url));
 
-/** "2027-02-14" in the browser's own time zone, the day Home asks for. */
+/** "2027-02-14": a day counted from today in India, the day Home asks for. */
 const day = (offset: number) => {
-  const date = new Date();
-  date.setDate(date.getDate() + offset);
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const date = new Date(`${today}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + offset);
+  return date.toISOString().slice(0, 10);
 };
 
 /**
  * Home replaces the upload screen at /: one request fills it, a new studio sees every section
- * empty with a hint, and tomorrow's event shows with its team. Uploading moved to All photos and to
- * the project page.
+ * empty with a hint, and tomorrow's event shows with its team. Uploading moved to the project and
+ * event pages.
  */
 test('Home shows what needs the studio, in one request, and uploads moved to the photo pages', async ({
   page,
@@ -49,13 +49,17 @@ test('Home shows what needs the studio, in one request, and uploads moved to the
   await expect(section('Payments due')).toHaveText(
     'Payments duePayments start with the next update',
   );
+  // A new studio sees the setup checklist.
+  await expect(section('Get started').getByRole('heading')).toHaveText('Get started 0 of 5');
   // The upload screen is gone from Home.
   await expect(page.getByText('Add photos')).toHaveCount(0);
 
   // A deal with an event tomorrow and two photographers.
   const person = async (name: string) =>
     (
-      (await (await page.request.post('/api/team', { data: { name } })).json()) as {
+      (await (
+        await page.request.post('/api/team', { data: { name, professions: ['PHOTOGRAPHER'] } })
+      ).json()) as {
         photographer: { id: string };
       }
     ).photographer.id;
@@ -66,13 +70,9 @@ test('Home shows what needs the studio, in one request, and uploads moved to the
   ).json()) as { enquiry: { id: string } };
   const converted = await page.request.post(`/api/enquiries/${enquiry.enquiry.id}/convert`, {
     data: {
-      projectName: 'Mehta wedding',
-      firstEvent: {
-        name: 'Sangeet',
-        date: day(1),
-        startTime: '19:00',
-        photographers: [{ photographerId: arjun, role: 'Lead' }, { photographerId: dev }],
-      },
+      project: { name: 'Mehta wedding' },
+      firstEvent: { name: 'Sangeet', dateFrom: day(1), startTime: '19:00' },
+      team: [{ photographerId: arjun, role: 'LEAD' }, { photographerId: dev }],
     },
   });
   expect(converted.status()).toBe(201);
@@ -117,7 +117,9 @@ test('Home shows what needs the studio, in one request, and uploads moved to the
   await expect(page.getByRole('heading', { level: 1, name: 'Mehta wedding' })).toBeVisible();
   await page.locator('label.add-photos input[type=file]').setInputFiles(SAMPLE);
   await expect(page).toHaveURL(new RegExp(`/projects/${projectId}/photos$`));
-  await expect(dialog.getByLabel('Project').locator('option:checked')).toHaveText('Mehta wedding');
+  // Inside the project the dialog names it and lists no other project.
+  await expect(dialog.locator('.upload-into')).toContainText('Into Mehta wedding');
+  await expect(dialog.getByRole('combobox')).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Upload 1 photo' }).click();
   await expect(page.locator('.lib-tile')).toHaveCount(2, { timeout: 60_000 });
 
@@ -126,12 +128,11 @@ test('Home shows what needs the studio, in one request, and uploads moved to the
   await expect(page.getByRole('heading', { name: 'Photos of Sangeet' })).toBeVisible();
   await expect(page.locator('.lib-tile')).toHaveCount(1);
 
-  // All photos is its own page now, with its upload button.
+  // Photos are only inside projects: no All photos in the side bar, and no page for it.
   const nav = page.getByRole('navigation', { name: 'Studio' });
-  await nav.getByRole('link', { name: 'All photos' }).click();
-  await expect(page).toHaveURL(/\/photos$/);
-  await expect(page.getByRole('heading', { name: 'All photos' })).toBeVisible();
-  await expect(page.locator('label.add-photos')).toBeVisible();
+  await expect(nav.getByRole('link', { name: 'All photos' })).toHaveCount(0);
+  await page.goto('/photos');
+  await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
   await nav.getByRole('link', { name: 'Home' }).click();
   await expect(nav.getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page');
 });

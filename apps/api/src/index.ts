@@ -16,7 +16,9 @@ import { createPrismaStudioRepo } from './accounts';
 import { buildApp } from './app';
 import { createAuth, toAuthPort } from './auth';
 import { createSmtpMailer } from './mail';
+import { createPrismaClientRepo } from './clients';
 import { createPrismaEnquiryRepo } from './enquiries';
+import { createPrismaIdempotencyStore } from './idempotency';
 import { createPrismaEventRepo } from './events';
 import { createPrismaImageRepo } from './images';
 import { createPrismaProjectRepo } from './projects';
@@ -104,6 +106,8 @@ const app = buildApp({
     projects: createPrismaProjectRepo(prisma),
     events: createPrismaEventRepo(prisma),
     team: createPrismaTeamRepo(prisma),
+    clients: createPrismaClientRepo(prisma),
+    idempotency: createPrismaIdempotencyStore(prisma),
   },
   activity: createPrismaActivityRepo(prisma),
   home: createPrismaHomeRepo(prisma),

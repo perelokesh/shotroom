@@ -27,3 +27,4 @@ export * from './brand';
 export * from './studio-profile';
 export * from './activity';
 export * from './home';
+export * from './copy';

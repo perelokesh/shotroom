@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import type { HomeResponse } from '@shotroom/shared';
+import { SETUP_STEPS, type HomeEvent, type HomeResponse } from '@shotroom/shared';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getHome } from './api';
-import { HomePage } from './HomePage';
+import { getHome, localToday } from './api';
+import { HomePage, byWeek } from './HomePage';
 
 afterEach(cleanup);
 
@@ -17,8 +17,10 @@ const empty: HomeResponse = {
   payments: { available: false, count: 0, items: [] },
   upcoming: { count: 0, items: [] },
   waiting: { count: 0, items: [] },
+  setup: { done: false, steps: SETUP_STEPS.map((step) => ({ step, done: false })) },
   activity: { count: 0, items: [] },
 };
+const allSet = { done: true, steps: SETUP_STEPS.map((step) => ({ step, done: true })) };
 
 /** A fetch that answers every request with this Home, and counts them. */
 function serve(home: HomeResponse) {
@@ -44,7 +46,7 @@ function show(home: HomeResponse) {
 const section = (name: string) => screen.getByRole('region', { name: new RegExp(`^${name}`) });
 
 describe('HomePage', () => {
-  it('loads everything in one request, for the browser’s own day', async () => {
+  it('loads everything in one request, for today in India', async () => {
     const fetchApi = show(empty);
     await screen.findByText('Nothing booked for tomorrow.');
     expect(fetchApi).toHaveBeenCalledTimes(1);
@@ -96,12 +98,14 @@ describe('HomePage', () => {
     const sangeet = {
       id: '0198f0e0-1234-7abc-8def-0000000000e1',
       name: 'Sangeet',
-      date: '2027-02-15',
-      days: 1,
+      dateFrom: '2027-02-15',
+      dateTo: '2027-02-15',
       startTime: '19:00',
-      location: 'Jaipur',
+      venue: 'Jaipur',
       project: PROJECT,
-      photographers: [{ id: '0198f0e0-1234-7abc-8def-0000000000f1', name: 'Arjun', role: 'Lead' }],
+      photographers: [
+        { id: '0198f0e0-1234-7abc-8def-0000000000f1', name: 'Arjun', role: 'LEAD' as const },
+      ],
       clashes: [
         {
           photographer: { id: '0198f0e0-1234-7abc-8def-0000000000f1', name: 'Arjun' },
@@ -121,5 +125,90 @@ describe('HomePage', () => {
     );
     expect(card.textContent).toContain('Arjun is also on Mehndi (Priya & Arjun)');
     expect(card.textContent).toContain('Showing 1 of 12.');
+  });
+});
+
+describe('Home setup checklist', () => {
+  it('a new studio sees the five steps, each a link to where it is done', async () => {
+    show(empty);
+    const card = await screen.findByRole('region', { name: /^Get started/ });
+    expect(within(card).getByRole('heading').textContent).toBe('Get started 0 of 5');
+    expect(
+      within(card).getByRole('link', { name: 'Add someone to your team' }).getAttribute('href'),
+    ).toBe('/team');
+    expect(within(card).getAllByRole('listitem')).toHaveLength(5);
+  });
+
+  it('is hidden once all five are done', async () => {
+    show({ ...empty, setup: allSet });
+    await screen.findByText('Nothing booked for tomorrow.');
+    expect(screen.queryByRole('region', { name: /^Get started/ })).toBeNull();
+  });
+});
+
+describe('Home waiting list', () => {
+  it('lists a delivery that is past due', async () => {
+    show({
+      ...empty,
+      waiting: {
+        count: 1,
+        items: [
+          {
+            kind: 'delivery-due',
+            project: {
+              ...PROJECT,
+              deliveryDueDate: '2027-02-13',
+              deliveryStatus: 'PHOTOS_IN',
+            },
+          },
+        ],
+      },
+    });
+    const card = await screen.findByRole('region', { name: /^Waiting for you/ });
+    expect(within(card).getByRole('link', { name: PROJECT.name }).getAttribute('href')).toBe(
+      `/projects/${PROJECT.id}`,
+    );
+    expect(card.textContent).toContain(
+      'Photos were due 13 Feb 2027. Photos in, not delivered yet.',
+    );
+  });
+});
+
+describe('localToday', () => {
+  it('is the day in India: 18:29:59 UTC is still the 14th, 18:30 UTC is the 15th', () => {
+    expect(localToday(new Date('2027-02-14T18:29:59Z'))).toBe('2027-02-14');
+    expect(localToday(new Date('2027-02-14T18:30:00Z'))).toBe('2027-02-15');
+  });
+});
+
+describe('byWeek', () => {
+  const event = (id: string, dateFrom: string): HomeEvent => ({
+    id,
+    name: id,
+    dateFrom,
+    dateTo: dateFrom,
+    startTime: null,
+    venue: null,
+    project: PROJECT,
+    photographers: [],
+    clashes: [],
+  });
+
+  it('groups the next 14 days by the week (from Monday) they start in', () => {
+    // 2027-02-14 is a Sunday.
+    const weeks = byWeek(
+      [
+        event('a', '2027-02-14'),
+        event('b', '2027-02-16'),
+        event('c', '2027-02-20'),
+        event('d', '2027-02-24'),
+      ],
+      '2027-02-14',
+    );
+    expect(weeks.map((week) => [week.label, week.events.map((item) => item.id)])).toEqual([
+      ['This week', ['a']],
+      ['Next week', ['b', 'c']],
+      ['Week of 22 Feb 2027', ['d']],
+    ]);
   });
 });

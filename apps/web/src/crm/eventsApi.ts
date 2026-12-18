@@ -2,7 +2,9 @@ import {
   createEventRequestSchema,
   doubleBookingResponseSchema,
   eventResponseSchema,
+  updateEventRequestSchema,
   type CreateEventRequest,
+  type UpdateEventRequest,
   type DoubleBookingResponse,
   type ProjectEvent,
 } from '@shotroom/shared';
@@ -35,4 +37,22 @@ export function doubleBookingOf(failure: unknown): DoubleBookingResponse | null 
   if (!(failure instanceof RequestError) || failure.status !== 409) return null;
   const parsed = doubleBookingResponseSchema.safeParse(failure.answer);
   return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Changes an event with the version read: its details, days, team, or `status: CANCELLED`. A stale
+ * version is refused (409, see versionConflictOf); a double booking too (see doubleBookingOf).
+ */
+export async function updateEvent(
+  eventId: string,
+  change: UpdateEventRequest,
+  fetchApi?: typeof fetch,
+): Promise<ProjectEvent> {
+  const answer = await requestJson(eventResponseSchema, `/events/${encodeURIComponent(eventId)}`, {
+    method: 'PATCH',
+    body: updateEventRequestSchema.parse(change),
+    fetchApi,
+    fallback: 'The event could not be saved.',
+  });
+  return answer.event;
 }

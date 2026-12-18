@@ -229,6 +229,8 @@ function memoryShares(photos: Photo[], database: { now: Date }) {
       [...people].map(([visitorId, person]) => ({
         id: visitorId,
         ...person,
+        phone: null,
+        projects: [],
         links: [],
         likes: [...likes].filter((key) => key.endsWith(`/${visitorId}`)).length,
         downloads: downloaded.filter((d) => d.visitorId === visitorId).length,
